@@ -309,7 +309,19 @@ public abstract class Entity : MonoBehaviour
         StartCoroutine(ResetAnimator());
     }
 
-    public virtual void AddPoints(int points) => BonusPoints = Mathf.Max(BonusPoints + points, 0);
+    public virtual void AddPoints(int points)
+    {
+        if (nPlayer != null) return; // multijoueur : seul le serveur modifie les points
+        BonusPoints = Mathf.Max(BonusPoints + points, 0);
+    }
+
+    public virtual void ApplyServerStats(int points, string weaponName, int mud, int spike)
+    {
+        BonusPoints = points;
+        if (CurrentWeapon != weaponName) EquipWeapon(weaponName);
+        trapQuantities["Mud"] = mud;
+        trapQuantities["Spike"] = spike;
+    }
 
     public virtual void ThrowTrap(string trapType)
     {

@@ -8,23 +8,36 @@ namespace TreasureNet
     /// </summary>
     public enum MsgType : byte
     {
-        // --- J1 ---
+        // --- Tests de Validité Réseau ---
         Hello = 1,              // TCP  client -> serveur : "je m'appelle X"
         Welcome = 2,            // TCP  serveur -> client : "ton id est N, ton jeton est T"
         Ping = 3,               // TCP ou UDP : mesure de latence
         Pong = 4,               // TCP ou UDP : réponse au ping
         UdpHello = 5,           // UDP  client -> serveur (puis écho) : enregistre l'adresse UDP
-        // --- J2 : lobby ---
+
+        // --- Messages de lobby ---
         SetReady = 6,           // TCP  client -> serveur : "je suis prêt / plus prêt"
         LobbyState = 7,         // TCP  serveur -> tous : liste des joueurs et de leur état
         StartGame = 8,          // TCP  serveur -> tous : "la partie commence"
-        // --- J2 : découverte LAN (UDP broadcast) ---
+
+        // --- Messages de découverte LAN (UDP broadcast) ---
         DiscoveryRequest = 9,   // UDP  client -> broadcast : "y a-t-il un serveur ?"
         DiscoveryResponse = 10, // UDP  serveur -> client : "oui, voici mon nom et mon port"
-        // --- J3 : positions ---
+        
+        // --- Messages de positions ---
         PlayerState = 11,       // UDP  client -> serveur : ma position, ma rotation, mon animation
         Snapshot = 12,          // UDP  serveur -> clients : la position de TOUS les joueurs
         Correction = 13,        // TCP  serveur -> client : "ta position est invalide, reviens ici"
+
+        // --- Messages de jeu ---
+        // Tous passent par TCP : un événement de jeu (ramassage, score, fin de partie) ne doit jamais se perdre.
+        SceneReady = 14,        // client -> serveur : "ma scène de jeu est chargée"
+        TimeSync = 15,          // serveur -> clients : temps restant
+        SpawnItem = 16,         // serveur -> clients : une pièce / un trésor apparaît
+        PickupRequest = 17,     // client -> serveur : "je touche cet objet"
+        ItemTaken = 18,         // serveur -> clients : "cet objet a été ramassé par X"
+        Stats = 19,             // serveur -> clients : points, arme, pièges de chaque joueur
+        GameOver = 20           // serveur -> clients : fin de partie
     }
 
     /// <summary>
@@ -33,11 +46,11 @@ namespace TreasureNet
     public abstract class NetMessage
     {
         public abstract MsgType Type { get; }
-        public abstract void Write(BinaryWriter w);
-        public abstract void Read(BinaryReader r);
+        public virtual void Write(BinaryWriter w) { }
+        public virtual void Read(BinaryReader r) { }
     }
 
-    // ------------------------------------------------------------------ J1
+    // ------------------------------------------------------------------ Tests de validité réseau
 
     public class HelloMessage : NetMessage
     {
@@ -56,20 +69,21 @@ namespace TreasureNet
         public override void Read(BinaryReader r) { PlayerId = r.ReadByte(); Token = r.ReadInt32(); }
     }
 
-    public class PingMessage : NetMessage
+    public abstract class PingPongMessage : NetMessage
     {
         public long Timestamp; // microsecondes, horloge de L'ÉMETTEUR (il la relira dans le Pong)
-        public override MsgType Type => MsgType.Ping;
         public override void Write(BinaryWriter w) => w.Write(Timestamp);
         public override void Read(BinaryReader r) => Timestamp = r.ReadInt64();
     }
 
-    public class PongMessage : NetMessage
+    public class PingMessage : PingPongMessage
     {
-        public long Timestamp; // recopie du Ping reçu
+        public override MsgType Type => MsgType.Ping;
+    }
+
+    public class PongMessage : PingPongMessage
+    {
         public override MsgType Type => MsgType.Pong;
-        public override void Write(BinaryWriter w) => w.Write(Timestamp);
-        public override void Read(BinaryReader r) => Timestamp = r.ReadInt64();
     }
 
     public class UdpHelloMessage : NetMessage
@@ -81,7 +95,7 @@ namespace TreasureNet
         public override void Read(BinaryReader r) { PlayerId = r.ReadByte(); Token = r.ReadInt32(); }
     }
 
-    // ------------------------------------------------------------------ J2 : lobby
+    // ------------------------------------------------------------------ Messages de lobby
 
     /// <summary>Un joueur tel qu'il apparaît dans le lobby.</summary>
     public class LobbyPlayer
@@ -125,18 +139,21 @@ namespace TreasureNet
         public override void Read(BinaryReader r)
         {
             int n = r.ReadByte();
-            if (n > MaxPlayersAccepted) throw new InvalidDataException("trop de joueurs");
+            if (n > MaxPlayersAccepted) 
+                throw new InvalidDataException("trop de joueurs");
             Players.Clear();
             for (int i = 0; i < n; i++)
-                Players.Add(new LobbyPlayer { Id = r.ReadByte(), Name = r.ReadString(), Ready = r.ReadBoolean() });
+                Players.Add(new LobbyPlayer { 
+                    Id = r.ReadByte(), 
+                    Name = r.ReadString(), 
+                    Ready = r.ReadBoolean() 
+                });
         }
     }
 
     public class StartGameMessage : NetMessage
     {
         public override MsgType Type => MsgType.StartGame;
-        public override void Write(BinaryWriter w) { }
-        public override void Read(BinaryReader r) { }
     }
 
     // ------------------------------------------------------------------ J2 : découverte
@@ -144,8 +161,6 @@ namespace TreasureNet
     public class DiscoveryRequestMessage : NetMessage
     {
         public override MsgType Type => MsgType.DiscoveryRequest;
-        public override void Write(BinaryWriter w) { }
-        public override void Read(BinaryReader r) { }
     }
 
     public class DiscoveryResponseMessage : NetMessage
@@ -157,7 +172,7 @@ namespace TreasureNet
         public override void Read(BinaryReader r) { HostName = r.ReadString(); TcpPort = r.ReadInt32(); }
     }
 
-    // ------------------------------------------------------------------ J3 : positions
+    // ------------------------------------------------------------------ Messages de positions
 
     /// <summary>Drapeaux du PlayerStateMessage.</summary>
     public static class StateFlags
@@ -261,6 +276,113 @@ namespace TreasureNet
         public override void Read(BinaryReader r) { X = r.ReadSingle(); Y = r.ReadSingle(); Z = r.ReadSingle(); }
     }
 
+    // ------------------------------------------------------------------ Messages de jeu
+
+    public class SceneReadyMessage : NetMessage
+    {
+        public override MsgType Type => MsgType.SceneReady;
+    }
+
+    public class TimeSyncMessage : NetMessage
+    {
+        public int TimeLeftMs;
+        public override MsgType Type => MsgType.TimeSync;
+        public override void Write(BinaryWriter w) => w.Write(TimeLeftMs);
+        public override void Read(BinaryReader r) => TimeLeftMs = r.ReadInt32();
+    }
+
+    public static class ItemKind
+    {
+        public const byte Coin = 0;
+        public const byte Treasure = 1;
+    }
+
+    public class SpawnItemMessage : NetMessage
+    {
+        public ushort ItemId;
+        public byte Kind;
+        public float X, Z; // la hauteur est trouvée par chaque client (lancer de rayon vers le sol)
+        public override MsgType Type => MsgType.SpawnItem;
+        public override void Write(BinaryWriter w) { w.Write(ItemId); w.Write(Kind); w.Write(X); w.Write(Z); }
+        public override void Read(BinaryReader r) { ItemId = r.ReadUInt16(); Kind = r.ReadByte(); X = r.ReadSingle(); Z = r.ReadSingle(); }
+    }
+
+    public class PickupRequestMessage : NetMessage
+    {
+        public ushort ItemId;
+        public override MsgType Type => MsgType.PickupRequest;
+        public override void Write(BinaryWriter w) => w.Write(ItemId);
+        public override void Read(BinaryReader r) => ItemId = r.ReadUInt16();
+    }
+
+    public class ItemTakenMessage : NetMessage
+    {
+        public ushort ItemId;
+        public byte ByPlayer;
+        public override MsgType Type => MsgType.ItemTaken;
+        public override void Write(BinaryWriter w) { w.Write(ItemId); w.Write(ByPlayer); }
+        public override void Read(BinaryReader r) { ItemId = r.ReadUInt16(); ByPlayer = r.ReadByte(); }
+    }
+
+    public static class WeaponId
+    {
+        public const byte None = 0;
+        public const byte Sword = 1;
+        public const byte Bow = 2;
+    }
+
+    /// <summary>État de jeu d'un joueur, décidé par le serveur.</summary>
+    public class PlayerStats
+    {
+        public byte Id;
+        public int Points;
+        public byte Weapon;
+        public byte Mud;
+        public byte Spike;
+    }
+
+    /// <summary>
+    /// Photo COMPLÈTE des états de tous les joueurs, envoyée à chaque changement (comme le lobby).
+    /// Remplace les SyncVar de Mirror : un client ne peut pas se désynchroniser.
+    /// </summary>
+    public class StatsMessage : NetMessage
+    {
+        private const int MaxPlayersAccepted = 8;
+        public List<PlayerStats> Players = new();
+
+        public override MsgType Type => MsgType.Stats;
+
+        public override void Write(BinaryWriter w)
+        {
+            w.Write((byte)Players.Count);
+            foreach (PlayerStats p in Players)
+            {
+                w.Write(p.Id); w.Write(p.Points); w.Write(p.Weapon); w.Write(p.Mud); w.Write(p.Spike);
+            }
+        }
+
+        public override void Read(BinaryReader r)
+        {
+            int n = r.ReadByte();
+            if (n > MaxPlayersAccepted) throw new InvalidDataException("trop de joueurs");
+            Players.Clear();
+            for (int i = 0; i < n; i++)
+                Players.Add(new PlayerStats
+                {
+                    Id = r.ReadByte(),
+                    Points = r.ReadInt32(),
+                    Weapon = r.ReadByte(),
+                    Mud = r.ReadByte(),
+                    Spike = r.ReadByte()
+                });
+        }
+    }
+
+    public class GameOverMessage : NetMessage
+    {
+        public override MsgType Type => MsgType.GameOver;
+    }
+
     // ------------------------------------------------------------------ Codec
 
     /// <summary>
@@ -289,24 +411,30 @@ namespace TreasureNet
             {
                 using var ms = new MemoryStream(data, 0, length);
                 using var r = new BinaryReader(ms);
-                NetMessage m;
-                switch ((MsgType)r.ReadByte())
+                NetMessage m = (MsgType)r.ReadByte() switch
                 {
-                    case MsgType.Hello: m = new HelloMessage(); break;
-                    case MsgType.Welcome: m = new WelcomeMessage(); break;
-                    case MsgType.Ping: m = new PingMessage(); break;
-                    case MsgType.Pong: m = new PongMessage(); break;
-                    case MsgType.UdpHello: m = new UdpHelloMessage(); break;
-                    case MsgType.SetReady: m = new SetReadyMessage(); break;
-                    case MsgType.LobbyState: m = new LobbyStateMessage(); break;
-                    case MsgType.StartGame: m = new StartGameMessage(); break;
-                    case MsgType.DiscoveryRequest: m = new DiscoveryRequestMessage(); break;
-                    case MsgType.DiscoveryResponse: m = new DiscoveryResponseMessage(); break;
-                    case MsgType.PlayerState: m = new PlayerStateMessage(); break;
-                    case MsgType.Snapshot: m = new SnapshotMessage(); break;
-                    case MsgType.Correction: m = new CorrectionMessage(); break;
-                    default: return null; // type inconnu : on ignore
-                }
+                    MsgType.Hello => m = new HelloMessage(),
+                    MsgType.Welcome => m = new WelcomeMessage(),
+                    MsgType.Ping => m = new PingMessage(),
+                    MsgType.Pong => m = new PongMessage(),
+                    MsgType.UdpHello => m = new UdpHelloMessage(),
+                    MsgType.SetReady => m = new SetReadyMessage(),
+                    MsgType.LobbyState => m = new LobbyStateMessage(),
+                    MsgType.StartGame => m = new StartGameMessage(),
+                    MsgType.DiscoveryRequest => m = new DiscoveryRequestMessage(),
+                    MsgType.DiscoveryResponse => m = new DiscoveryResponseMessage(),
+                    MsgType.PlayerState => m = new PlayerStateMessage(),
+                    MsgType.Snapshot => m = new SnapshotMessage(),
+                    MsgType.Correction => m = new CorrectionMessage(),
+                    MsgType.SceneReady => new SceneReadyMessage(),
+                    MsgType.TimeSync => new TimeSyncMessage(),
+                    MsgType.SpawnItem => new SpawnItemMessage(),
+                    MsgType.PickupRequest => new PickupRequestMessage(),
+                    MsgType.ItemTaken => new ItemTakenMessage(),
+                    MsgType.Stats => new StatsMessage(),
+                    MsgType.GameOver => new GameOverMessage(),
+                    _ => null // type inconnu : on ignore
+                };
                 m.Read(r);
                 return m;
             }

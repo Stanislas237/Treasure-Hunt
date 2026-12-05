@@ -17,7 +17,7 @@ public class Treasure : SpawnableBonus
         else if (r < 0.8f)
             e.EquipWeapon("Bow"); // Equip a bow
         else if (r < 0.9f)
-            e.AddTrap("SpikeTrap"); // Add a spike trap
+            e.AddTrap("Spike"); // Add a spike trap
         else
             e.AddTrap("Mud"); // Add a mud trap
     }

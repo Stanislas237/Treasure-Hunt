@@ -7,6 +7,7 @@ using System.Collections.Generic;
 
 public class GameManager : MonoBehaviour
 {
+    private static readonly WaitForSeconds _waitForSeconds0_5 = new(0.5f);
     private const int SpawnInterval = 15;
     [SerializeField]
     private TextMeshProUGUI timerText;
@@ -23,6 +24,8 @@ public class GameManager : MonoBehaviour
 
     public NetworkManager networkManager;
     public static GameManager Instance;
+
+    protected virtual bool EndsLocally => true;      // à ajouter dans la classe
 
     protected virtual bool Awake()
     {
@@ -53,7 +56,7 @@ public class GameManager : MonoBehaviour
             timeLeft -= Time.deltaTime;
             if (timeLeft >= 0)
                 timerText.text = $"{(int)timeLeft / 60}.{(int)timeLeft % 60:D2}";
-            else
+            else if (EndsLocally)
                 StartCoroutine(EndGame());
         }
     }
@@ -95,7 +98,7 @@ public class GameManager : MonoBehaviour
         GameMaster.PlayClip2D(targetSize == 150 ? "LastText" : "Text");
     }
 
-    private IEnumerator EndGame()
+    protected IEnumerator EndGame()
     {
         CancelInvoke();
         EndGamePanel.parent.GetChild(0).gameObject.SetActive(false);
@@ -128,17 +131,17 @@ public class GameManager : MonoBehaviour
         yield return new WaitForSeconds(EndGamePanel.GetComponent<Animator>().GetCurrentAnimatorStateInfo(0).length);
 
         StartCoroutine(AnimateTextSizeCoroutine(EndGamePanel.GetChild(0).GetChild(0).GetComponent<TextMeshProUGUI>(), "The End", 100, 0.3f));
-        yield return new WaitForSeconds(0.5f);
+        yield return _waitForSeconds0_5;
 
         StartCoroutine(AnimateTextSizeCoroutine(EndGamePanel.GetChild(0).GetChild(1).GetComponent<TextMeshProUGUI>(), "Ranking", 50, 0.3f));
-        yield return new WaitForSeconds(0.5f);
+        yield return _waitForSeconds0_5;
 
         int i = 0;
         foreach (var e in Players.OrderByDescending(e => e.BonusPoints).ToList())
         {
             StartCoroutine(AnimateTextSizeCoroutine(EndGamePanel.GetChild(1).GetChild(i).GetChild(0).GetComponent<TextMeshProUGUI>(), e.GetName(), 36, 0.3f));
             StartCoroutine(AnimateTextSizeCoroutine(EndGamePanel.GetChild(1).GetChild(i).GetChild(1).GetComponent<TextMeshProUGUI>(), e.BonusPoints.ToString(), 60, 0.3f));
-            yield return new WaitForSeconds(0.5f);
+            yield return _waitForSeconds0_5;
             i++;
         }
 

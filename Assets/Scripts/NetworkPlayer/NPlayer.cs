@@ -117,11 +117,6 @@ public class NPlayer : MonoBehaviour
             animator.Play(animHash);
     }
 
-    // ------------------------------------------------------------------
-    // Provisoire (J3) : ces méthodes gardent la compatibilité avec Entity/Player.
-    // Au jalon J4, elles enverront des messages au serveur, qui décidera.
-    // ------------------------------------------------------------------
-
     public void CmdSetWeapon(string name) { }
 
     public void CmdSetPoints(int value)

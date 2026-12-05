@@ -15,14 +15,14 @@ namespace TreasureNet
     /// Les threads réseau ne font que RECEVOIR. Toute la logique est traitée dans Poll(),
     /// appelé depuis Update() : on évite ainsi les problèmes de threads.
     ///
-    /// J2 : le serveur gère le lobby. C'est LUI qui décide (serveur autoritaire) :
+    /// Le serveur gère le lobby. C'est LUI qui décide (serveur autoritaire) :
     /// il tient la liste des joueurs et des états "prêt", et il déclenche le début de partie.
     /// </summary>
-    public class GameServer
+    public partial class GameServer
     {
         public const int MaxPlayers = 4;
 
-        public const int MinPlayers = 1;
+        public const int MinPlayers = 2;
 
         private class RemotePlayer
         {
@@ -153,6 +153,8 @@ namespace TreasureNet
             // 4. Diffusion de l'état du monde (J3)
             if (Phase == ServerPhase.InGame)
                 SendSnapshots();
+
+            UpdateGame();
         }
 
         private void HandleTcp(RemotePlayer p, NetMessage msg)
@@ -178,6 +180,8 @@ namespace TreasureNet
                 case PingMessage ping when p.Name != null:
                     p.Tcp.Send(new PongMessage { Timestamp = ping.Timestamp });
                     break;
+
+                default: HandleGameMessage(p, msg); break;
             }
         }
 
@@ -253,6 +257,9 @@ namespace TreasureNet
             p.LastStateMs = now;
             p.HasState = true;
             p.RejectedInARow = 0;
+            
+            if ((s.Flags & StateFlags.Respawn) != 0) 
+                OnPlayerRespawned(p);
         }
 
         private void Reject(RemotePlayer p)
@@ -344,6 +351,7 @@ namespace TreasureNet
             snapshotTick = 0;
             nextSnapshotMs = 0;
             foreach (RemotePlayer p in players.Values) p.HasState = false;
+            OnGameStarting();
             Broadcast(new StartGameMessage());
             NetLog.Log("[Serveur] la partie commence avec " + count + " joueur(s)");
         }

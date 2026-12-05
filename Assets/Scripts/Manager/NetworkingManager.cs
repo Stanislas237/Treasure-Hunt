@@ -5,26 +5,22 @@ using UnityEngine;
 /// <summary>
 /// Gestionnaire de la partie multijoueur (remplace la version Mirror).
 /// Hérite toujours de GameManager : le reste du jeu (chrono, fin de partie, UI) ne change pas.
-///
-/// Rôle au jalon J3 :
-///  - créer un personnage par joueur du lobby (le nôtre est "local", les autres sont "distants")
-///  - distribuer les snapshots reçus du serveur aux joueurs distants
-///  - appliquer les corrections du serveur au joueur local
-///  - retirer un joueur qui quitte la partie ; revenir au menu si la connexion est perdue
-///
-/// Les pièces et trésors n'apparaissent pas encore en multijoueur : le serveur s'en chargera au jalon J4.
 /// </summary>
 public class NetworkingManager : GameManager
 {
-    [Tooltip("Le prefab joueur utilisé en multijoueur (l'ancien 'Game Player Prefab' du NetworkRoomManager), "
-           + "sans NetworkIdentity ni NetworkTransform.")]
+    [Tooltip("Le prefab joueur")]
     [SerializeField] private GameObject playerPrefab;
 
     [Tooltip("Optionnel : points d'apparition. Sinon, les joueurs sont placés en cercle autour du centre.")]
     [SerializeField] private Transform[] spawnPoints;
 
-    private readonly Dictionary<byte, NetPlayerSync> syncs = new Dictionary<byte, NetPlayerSync>();
+    private readonly Dictionary<byte, NetPlayerSync> syncs = new();
+    private readonly Dictionary<ushort, SpawnableBonus> items = new();
     private GameClient client;
+    private bool gameEnded;
+
+    // En multijoueur, la fin de partie vient du serveur (message GameOver), pas du chrono local
+    protected override bool EndsLocally => false;
 
     protected override bool Awake()
     {
@@ -46,9 +42,18 @@ public class NetworkingManager : GameManager
         client.LobbyChanged += OnLobbyChanged;
         client.CorrectionReceived += OnCorrection;
         client.Disconnected += LeaveToMenu;
+        client.ItemSpawned += OnItemSpawned;
+        client.ItemTaken += OnItemTaken;
+        client.StatsReceived += OnStats;
+        client.TimeSynced += OnTimeSynced;
+        client.GameOver += OnGameOver;
 
         SpawnPlayers();
         gameObject.AddComponent<NetHud>(); // panneau de mesures (F3 pour l'afficher / le masquer)
+
+        // Tout est en place et les abonnements sont faits : on peut recevoir les événements de jeu.
+        // Le serveur attend ce message de chaque joueur avant de lancer le chrono.
+        client.SendSceneReady();
         return true;
     }
 
@@ -59,9 +64,14 @@ public class NetworkingManager : GameManager
         client.LobbyChanged -= OnLobbyChanged;
         client.CorrectionReceived -= OnCorrection;
         client.Disconnected -= LeaveToMenu;
+        client.ItemSpawned -= OnItemSpawned;
+        client.ItemTaken -= OnItemTaken;
+        client.StatsReceived -= OnStats;
+        client.TimeSynced -= OnTimeSynced;
+        client.GameOver -= OnGameOver;
     }
 
-    // Les pièces seront créées par le serveur (J4). Sans cette redéfinition, la classe de base
+    // Les pièces sont créées par le serveur (SpawnItemMessage). Sans cette redéfinition, la classe de base
     // en créerait localement, différentes sur chaque machine.
     protected override void InstantiateCoin() { }
 
@@ -101,7 +111,7 @@ public class NetworkingManager : GameManager
         rot = Quaternion.identity;
     }
 
-    // ------------------------------------------------------------------ Événements réseau
+    // ------------------------------------------------------------------ Événements réseau : joueurs
 
     private void OnSnapshot(SnapshotMessage snap)
     {
@@ -131,6 +141,67 @@ public class NetworkingManager : GameManager
     {
         if (syncs.TryGetValue(client.PlayerId, out NetPlayerSync local) && local != null)
             local.Teleport(new Vector3(x, y, z));
+    }
+
+    // ------------------------------------------------------------------ Événements réseau : règles du jeu (J4a)
+
+    /// <summary>Le serveur annonce un nouvel objet : on le crée à l'identique chez tout le monde.</summary>
+    private void OnItemSpawned(SpawnItemMessage m)
+    {
+        if (items.ContainsKey(m.ItemId)) return; // déjà connu (mise à jour d'un joueur en retard)
+
+        GameObject prefab = m.Kind == ItemKind.Treasure ? TreasurePrefab : CoinPrefab;
+        if (prefab == null) return;
+
+        GameObject go = Instantiate(prefab, new Vector3(m.X, 0, m.Z), prefab.transform.rotation);
+        if (!go.TryGetComponent(out SpawnableBonus bonus))
+        {
+            Destroy(go);
+            return;
+        }
+        bonus.NetItemId = m.ItemId;
+        items[m.ItemId] = bonus;
+        SpawnedTreasures.Add(go.transform);
+    }
+
+    /// <summary>Le serveur a attribué l'objet : il disparaît chez tout le monde.</summary>
+    private void OnItemTaken(ushort itemId, byte byPlayer)
+    {
+        if (!items.TryGetValue(itemId, out SpawnableBonus bonus)) return;
+        items.Remove(itemId);
+        if (bonus == null) return;
+
+        if (byPlayer == client.PlayerId)
+            GameMaster.PlayClip2D(bonus is Treasure ? "Treasure" : "Coin"); // le son n'est joué que pour celui qui ramasse
+        Destroy(bonus.gameObject);
+    }
+
+    /// <summary>Points, arme et pièges de chaque joueur, tels que décidés par le serveur.</summary>
+    private void OnStats(List<PlayerStats> stats)
+    {
+        foreach (PlayerStats s in stats)
+            if (syncs.TryGetValue(s.Id, out NetPlayerSync sync) && sync != null && sync.TryGetComponent(out Entity entity))
+                entity.ApplyServerStats(s.Points, WeaponName(s.Weapon), s.Mud, s.Spike);
+    }
+
+    private static string WeaponName(byte weapon)
+    {
+        return weapon switch
+        {
+            WeaponId.Sword => "Sword",
+            WeaponId.Bow => "Bow",
+            _ => "None",
+        };
+    }
+
+    /// <summary>Le serveur corrige notre chronomètre local (il dérive légèrement avec le temps).</summary>
+    private void OnTimeSynced(int timeLeftMs) => timeLeft = timeLeftMs / 1000f;
+
+    private void OnGameOver()
+    {
+        if (gameEnded) return;
+        gameEnded = true;
+        StartCoroutine(EndGame()); // les scores finaux ont été reçus juste avant (TCP garde l'ordre)
     }
 
     private void LeaveToMenu()

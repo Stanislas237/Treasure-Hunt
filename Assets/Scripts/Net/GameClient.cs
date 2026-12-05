@@ -20,7 +20,7 @@ namespace TreasureNet
     /// Les événements (LobbyChanged, GameStarted, Disconnected) sont déclenchés dans Poll(),
     /// donc sur le thread principal de Unity : on peut y toucher à l'interface sans risque.
     /// </summary>
-    public class GameClient
+    public partial class GameClient
     {
         public volatile ClientStatus Status = ClientStatus.Disconnected;
         public byte PlayerId;
@@ -145,6 +145,7 @@ namespace TreasureNet
                         NetLog.Log("[Client] la partie commence");
                         GameStarted?.Invoke();
                         break;
+                    default: HandleGameMessage(msg); break;
                 }
             }
 
@@ -153,7 +154,8 @@ namespace TreasureNet
                 switch (packet.Message)
                 {
                     case UdpHelloMessage _:
-                        if (!UdpReady) NetLog.Log("[Client] canal UDP établi");
+                        if (!UdpReady) 
+                            NetLog.Log("[Client] canal UDP établi");
                         UdpReady = true;
                         break;
                     case PongMessage p:

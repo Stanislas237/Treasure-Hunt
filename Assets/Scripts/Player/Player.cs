@@ -68,6 +68,14 @@ public class Player : Entity
         nPlayer?.CmdSetWeapon(newWeapon);
     }
 
+    public override void ApplyServerStats(int points, string weaponName, int mud, int spike)
+    {
+        base.ApplyServerStats(points, weaponName, mud, spike);
+        playerUI.UpdatePoints(BonusPoints);
+        if (nPlayer == null || nPlayer.IsLocalPlayer) // les compteurs de pièges ne concernent que notre HUD
+            playerUI.UpdateTrapCounts(trapQuantities["Mud"], trapQuantities["Spike"]);
+    }
+
     public override void AddPoints(int points)
     {
         base.AddPoints(points);
