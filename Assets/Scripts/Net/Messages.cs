@@ -37,7 +37,16 @@ namespace TreasureNet
         PickupRequest = 17,     // client -> serveur : "je touche cet objet"
         ItemTaken = 18,         // serveur -> clients : "cet objet a été ramassé par X"
         Stats = 19,             // serveur -> clients : points, arme, pièges de chaque joueur
-        GameOver = 20           // serveur -> clients : fin de partie
+        GameOver = 20,          // serveur -> clients : fin de partie
+
+        // --- Messages de combat, flèches, pièges ---
+        AttackRequest = 21,     // client -> serveur : "j'attaque" (épée ou poing)
+        FireArrowRequest = 22,  // client -> serveur : "je tire une flèche"
+        ThrowTrapRequest = 23,  // client -> serveur : "je pose un piège"
+        Hit = 24,               // serveur -> clients : "X a touché Y"
+        SpawnArrow = 25,        // serveur -> clients : une flèche part
+        RemoveArrow = 26,       // serveur -> clients : la flèche disparaît
+
     }
 
     /// <summary>
@@ -295,16 +304,18 @@ namespace TreasureNet
     {
         public const byte Coin = 0;
         public const byte Treasure = 1;
+        public const byte Mud = 2;      // piège de boue posé par un joueur
+        public const byte Spike = 3;    // piège à pointes posé par un joueur
     }
 
     public class SpawnItemMessage : NetMessage
     {
         public ushort ItemId;
         public byte Kind;
-        public float X, Z; // la hauteur est trouvée par chaque client (lancer de rayon vers le sol)
+        public float X, Y, Z; // la hauteur est trouvée par chaque client (lancer de rayon vers le sol)
         public override MsgType Type => MsgType.SpawnItem;
-        public override void Write(BinaryWriter w) { w.Write(ItemId); w.Write(Kind); w.Write(X); w.Write(Z); }
-        public override void Read(BinaryReader r) { ItemId = r.ReadUInt16(); Kind = r.ReadByte(); X = r.ReadSingle(); Z = r.ReadSingle(); }
+        public override void Write(BinaryWriter w) { w.Write(ItemId); w.Write(Kind); w.Write(X); w.Write(Y); w.Write(Z); }
+        public override void Read(BinaryReader r) { ItemId = r.ReadUInt16(); Kind = r.ReadByte(); X = r.ReadSingle(); Y = r.ReadSingle(); Z = r.ReadSingle(); }
     }
 
     public class PickupRequestMessage : NetMessage
@@ -383,6 +394,91 @@ namespace TreasureNet
         public override MsgType Type => MsgType.GameOver;
     }
 
+
+    // ------------------------------------------------------------------ Messages de combat, flèches, pièges
+
+    public static class AttackKind
+    {
+        public const byte Sword = 0;
+        public const byte Punch = 1;
+    }
+
+
+    /// <summary>
+    /// "J'attaque." Le client n'envoie QUE le type d'attaque : qui est touché, et combien de points
+    /// sont volés, c'est le serveur qui le calcule à partir des positions qu'il connaît.
+    /// </summary>
+    public class AttackRequestMessage : NetMessage
+    {
+        public byte Kind; // AttackKind
+        public override MsgType Type => MsgType.AttackRequest;
+        public override void Write(BinaryWriter w) => w.Write(Kind);
+        public override void Read(BinaryReader r) => Kind = r.ReadByte();
+    }
+
+    /// <summary>"Je tire." Ni position ni direction : le serveur utilise celles qu'il a validées.</summary>
+    public class FireArrowRequestMessage : NetMessage
+    {
+        public override MsgType Type => MsgType.FireArrowRequest;
+    }
+
+    public static class TrapKind
+    {
+        public const byte Mud = 0;
+        public const byte Spike = 1;
+    }
+
+    public class ThrowTrapRequestMessage : NetMessage
+    {
+        public byte Kind; // TrapKind
+        public override MsgType Type => MsgType.ThrowTrapRequest;
+        public override void Write(BinaryWriter w) => w.Write(Kind);
+        public override void Read(BinaryReader r) => Kind = r.ReadByte();
+    }
+
+    /// <summary>Résultat d'une attaque : la cible subit un coup (Damage points perdus, 0 possible = simple étourdissement).</summary>
+    public class HitMessage : NetMessage
+    {
+        public byte Attacker, Target, Damage;
+        public override MsgType Type => MsgType.Hit;
+        public override void Write(BinaryWriter w) { w.Write(Attacker); w.Write(Target); w.Write(Damage); }
+        public override void Read(BinaryReader r) { Attacker = r.ReadByte(); Target = r.ReadByte(); Damage = r.ReadByte(); }
+    }
+
+    /// <summary>
+    /// Une flèche part. Le serveur la simule (position, collisions). Les clients n'en affichent
+    /// qu'une image : elle avance en ligne droite jusqu'à ce que le serveur la retire.
+    /// </summary>
+    public class SpawnArrowMessage : NetMessage
+    {
+        public ushort ArrowId;
+        public byte Owner;
+        public float X, Y, Z;     // départ
+        public float Dx, Dy, Dz;  // direction (vecteur unitaire)
+        public override MsgType Type => MsgType.SpawnArrow;
+        public override void Write(BinaryWriter w)
+        {
+            w.Write(ArrowId); w.Write(Owner);
+            w.Write(X); w.Write(Y); w.Write(Z);
+            w.Write(Dx); w.Write(Dy); w.Write(Dz);
+        }
+        public override void Read(BinaryReader r)
+        {
+            ArrowId = r.ReadUInt16(); Owner = r.ReadByte();
+            X = r.ReadSingle(); Y = r.ReadSingle(); Z = r.ReadSingle();
+            Dx = r.ReadSingle(); Dy = r.ReadSingle(); Dz = r.ReadSingle();
+        }
+    }
+
+    public class RemoveArrowMessage : NetMessage
+    {
+        public ushort ArrowId;
+        public override MsgType Type => MsgType.RemoveArrow;
+        public override void Write(BinaryWriter w) => w.Write(ArrowId);
+        public override void Read(BinaryReader r) => ArrowId = r.ReadUInt16();
+    }
+
+
     // ------------------------------------------------------------------ Codec
 
     /// <summary>
@@ -433,6 +529,12 @@ namespace TreasureNet
                     MsgType.ItemTaken => new ItemTakenMessage(),
                     MsgType.Stats => new StatsMessage(),
                     MsgType.GameOver => new GameOverMessage(),
+                    MsgType.AttackRequest => new AttackRequestMessage(),
+                    MsgType.FireArrowRequest => new FireArrowRequestMessage(),
+                    MsgType.ThrowTrapRequest => new ThrowTrapRequestMessage(),
+                    MsgType.Hit => new HitMessage(),
+                    MsgType.SpawnArrow => new SpawnArrowMessage(),
+                    MsgType.RemoveArrow => new RemoveArrowMessage(),
                     _ => null // type inconnu : on ignore
                 };
                 m.Read(r);

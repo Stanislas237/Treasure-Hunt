@@ -1,5 +1,6 @@
 using TMPro;
 using UnityEngine;
+using TreasureNet;
 
 /// <summary>
 /// Correspondance nom d'animation <-> numéro. On envoie 1 octet sur le réseau au lieu d'une chaîne
@@ -117,7 +118,7 @@ public class NPlayer : MonoBehaviour
             animator.Play(animHash);
     }
 
-    public void CmdSetWeapon(string name) { }
+    public void CmdSetWeapon(string _) { }
 
     public void CmdSetPoints(int value)
     {
@@ -126,15 +127,19 @@ public class NPlayer : MonoBehaviour
             playerUI.UpdatePoints(value);
     }
 
-    public void CmdSpawnArrow(Vector3 position, Quaternion rotation, Vector3 XtendedTarget)
-        => Debug.LogWarning("[NPlayer] flèche : sera gérée par le serveur au jalon J4");
+    public void SendSwordAttack() => NetCore.Instance.Client?.SendAttack(AttackKind.Sword);
+    public void SendPunch() => NetCore.Instance.Client?.SendAttack(AttackKind.Punch);
 
-    public void CmdSpawnObject(string name, Vector3 pos, Quaternion rot)
-        => Debug.LogWarning("[NPlayer] apparition d'objet '" + name + "' : sera gérée par le serveur au jalon J4");
+    public void CmdSpawnArrow() => NetCore.Instance.Client?.SendFireArrow(); // le serveur calcule tout lui-même
+
+    public void CmdSpawnObject(string name) => NetCore.Instance.Client?.SendThrowTrap(name == "Mud" ? TrapKind.Mud : TrapKind.Spike);
 
     public void CmdDestroyObject(GameObject obj, float timer)
     {
-        if (obj != null) 
+        if (obj == null) return;
+        if (obj.TryGetComponent(out NetWorldObject w))
+            NetCore.Instance.Client?.RequestPickup(w.Id); // piège consommé : on le demande au serveur
+        else
             Destroy(obj, timer);
     }
 }

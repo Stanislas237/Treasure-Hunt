@@ -35,13 +35,14 @@ namespace TreasureNet
             public byte Mud = 1;
             public byte Spike = 1;
             public bool SceneReady;
+            public long NextAttackMs;  // délai minimal entre deux attaques (J4b)
         }
 
         private class WorldItem
         {
             public ushort Id;
             public byte Kind;
-            public float X, Z;
+            public float X, Y, Z;
         }
 
         private readonly Dictionary<byte, PlayerGameState> game = new();
@@ -87,6 +88,17 @@ namespace TreasureNet
                 case PickupRequestMessage pick:
                     HandlePickup(p, state, pick.ItemId);
                     break;
+
+                // J4b : combat, flèches, pièges (voir GameServer.Combat.cs)
+                case AttackRequestMessage attack:
+                    HandleAttack(p, state, attack.Kind);
+                    break;
+                case FireArrowRequestMessage _:
+                    HandleFireArrow(p, state);
+                    break;
+                case ThrowTrapRequestMessage trap:
+                    HandleThrowTrap(p, state, trap.Kind);
+                    break;
             }
         }
 
@@ -97,14 +109,14 @@ namespace TreasureNet
 
             if (gameLoading)
             {
-                if (AllScenesReady() || now >= loadDeadlineMs) 
-                    BeginGame();
+                if (AllScenesReady() || now >= loadDeadlineMs) BeginGame();
                 return;
             }
             if (!gameRunning) return;
 
             if (now >= nextSpawnMs) { SpawnItem(); nextSpawnMs += SpawnIntervalMs; }
             if (now >= nextTimeSyncMs) { SendTimeSync(); nextTimeSyncMs = now + TimeSyncIntervalMs; }
+            UpdateArrows(now);
             if (now >= gameEndMs) FinishGame();
         }
 
@@ -183,10 +195,28 @@ namespace TreasureNet
         {
             if (!gameRunning) return;
             if (!items.TryGetValue(itemId, out WorldItem item)) return; // déjà pris par quelqu'un d'autre
-            if (!p.HasState) return;
+
+            // Piège consommé (le joueur en a subi l'effet) : il disparaît pour tout le monde.
+            // Pas de contrôle de distance : l'effet "ralenti" peut éloigner le joueur du piège.
+            if (item.Kind >= ItemKind.Mud)
+            {
+                items.Remove(itemId);
+                Broadcast(new ItemTakenMessage { ItemId = itemId, ByPlayer = p.Id });
+                return;
+            }
+
+            if (!p.HasState)
+            {
+                NetLog.Log("[Serveur] ramassage refusé : aucune position connue pour le joueur " + p.Id);
+                return;
+            }
 
             float dx = p.X - item.X, dz = p.Z - item.Z;
-            if (dx * dx + dz * dz > PickupRange * PickupRange) return; // trop loin : demande refusée
+            if (dx * dx + dz * dz > PickupRange * PickupRange)
+            {
+                NetLog.Log("[Serveur] ramassage refusé : joueur " + p.Id + " à " + Math.Sqrt(dx * dx + dz * dz).ToString("F1") + " m de l'objet " + itemId);
+                return; // trop loin : demande refusée
+            }
 
             items.Remove(itemId);
             if (item.Kind == ItemKind.Coin)
@@ -233,7 +263,7 @@ namespace TreasureNet
         {
             p.Tcp.Send(new TimeSyncMessage { TimeLeftMs = (int)Math.Max(0, gameEndMs - NetClock.NowMs) });
             foreach (WorldItem item in items.Values)
-                p.Tcp.Send(new SpawnItemMessage { ItemId = item.Id, Kind = item.Kind, X = item.X, Z = item.Z });
+                p.Tcp.Send(new SpawnItemMessage { ItemId = item.Id, Kind = item.Kind, X = item.X, Y = item.Y, Z = item.Z });
             p.Tcp.Send(BuildStats());
         }
     }

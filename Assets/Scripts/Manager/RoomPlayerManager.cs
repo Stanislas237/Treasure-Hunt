@@ -31,7 +31,7 @@ public class RoomPlayerManager : NetworkBehaviour
         {
             // Debug.LogError("Lancement de l'hote à l'adresse ?? " + Singleton.networkAddress);
             Singleton.StartHost();
-            FindFirstObjectByType<CustomDiscovery>().AdvertiseServer();
+            //FindFirstObjectByType<CustomDiscovery>().AdvertiseServer();
         }
         else
         {
@@ -40,7 +40,7 @@ public class RoomPlayerManager : NetworkBehaviour
 
             // Debug.LogError("Lancement du client à l'adresse" + Singleton.networkAddress);
             Singleton.StartClient();
-            Destroy(FindFirstObjectByType<CustomDiscovery>().gameObject);
+            //Destroy(FindFirstObjectByType<CustomDiscovery>().gameObject);
         }
     }
 

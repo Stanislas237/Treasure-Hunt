@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Collections.Generic;
 using TreasureNet;
 using UnityEngine;
@@ -5,17 +6,38 @@ using UnityEngine;
 /// <summary>
 /// Gestionnaire de la partie multijoueur (remplace la version Mirror).
 /// Hérite toujours de GameManager : le reste du jeu (chrono, fin de partie, UI) ne change pas.
+///
+/// J3  : joueurs, positions (UDP + interpolation), corrections.
+/// J4a : pièces, trésors, points, armes, chrono, fin de partie : décidés par le serveur.
+/// J4b : coups, flèches et pièges : décidés par le serveur.
+///
+/// Ce script ne décide RIEN : il affiche ce que le serveur annonce, et envoie des demandes.
 /// </summary>
 public class NetworkingManager : GameManager
 {
-    [Tooltip("Le prefab joueur")]
+    [Tooltip("Le prefab joueur utilisé en multijoueur (l'ancien 'Game Player Prefab' du NetworkRoomManager), "
+           + "sans NetworkIdentity ni NetworkTransform.")]
     [SerializeField] private GameObject playerPrefab;
 
     [Tooltip("Optionnel : points d'apparition. Sinon, les joueurs sont placés en cercle autour du centre.")]
     [SerializeField] private Transform[] spawnPoints;
 
-    private readonly Dictionary<byte, NetPlayerSync> syncs = new();
-    private readonly Dictionary<ushort, SpawnableBonus> items = new();
+    [Tooltip("Distance (mètres) à laquelle le joueur local demande à ramasser une pièce ou un trésor. "
+           + "Le serveur vérifie de son côté (3 m max).")]
+    [SerializeField] private float pickupRadius = 1.5f;
+
+    private class WorldObject
+    {
+        public GameObject GameObject;
+        public byte Kind;          // ItemKind
+        public float NextRequest;  // pour ne pas redemander en boucle
+    }
+
+    private static readonly int TrapFadeOutHash = Animator.StringToHash("TrapFadeOut");
+
+    private readonly Dictionary<byte, NetPlayerSync> syncs = new Dictionary<byte, NetPlayerSync>();
+    private readonly Dictionary<ushort, WorldObject> items = new Dictionary<ushort, WorldObject>();
+    private readonly Dictionary<ushort, GameObject> arrows = new Dictionary<ushort, GameObject>();
     private GameClient client;
     private bool gameEnded;
 
@@ -47,9 +69,13 @@ public class NetworkingManager : GameManager
         client.StatsReceived += OnStats;
         client.TimeSynced += OnTimeSynced;
         client.GameOver += OnGameOver;
+        client.Hit += OnHit;
+        client.ArrowSpawned += OnArrowSpawned;
+        client.ArrowRemoved += OnArrowRemoved;
 
         SpawnPlayers();
         gameObject.AddComponent<NetHud>(); // panneau de mesures (F3 pour l'afficher / le masquer)
+        StartCoroutine(PickupLoop());
 
         // Tout est en place et les abonnements sont faits : on peut recevoir les événements de jeu.
         // Le serveur attend ce message de chaque joueur avant de lancer le chrono.
@@ -69,6 +95,9 @@ public class NetworkingManager : GameManager
         client.StatsReceived -= OnStats;
         client.TimeSynced -= OnTimeSynced;
         client.GameOver -= OnGameOver;
+        client.Hit -= OnHit;
+        client.ArrowSpawned -= OnArrowSpawned;
+        client.ArrowRemoved -= OnArrowRemoved;
     }
 
     // Les pièces sont créées par le serveur (SpawnItemMessage). Sans cette redéfinition, la classe de base
@@ -143,38 +172,104 @@ public class NetworkingManager : GameManager
             local.Teleport(new Vector3(x, y, z));
     }
 
-    // ------------------------------------------------------------------ Événements réseau : règles du jeu (J4a)
+    // ------------------------------------------------------------------ Objets du monde (pièces, trésors, pièges)
 
     /// <summary>Le serveur annonce un nouvel objet : on le crée à l'identique chez tout le monde.</summary>
     private void OnItemSpawned(SpawnItemMessage m)
     {
         if (items.ContainsKey(m.ItemId)) return; // déjà connu (mise à jour d'un joueur en retard)
 
-        GameObject prefab = m.Kind == ItemKind.Treasure ? TreasurePrefab : CoinPrefab;
+        bool isBonus = m.Kind == ItemKind.Coin || m.Kind == ItemKind.Treasure;
+        GameObject prefab;
+        switch (m.Kind)
+        {
+            case ItemKind.Coin: prefab = CoinPrefab; break;
+            case ItemKind.Treasure: prefab = TreasurePrefab; break;
+            case ItemKind.Mud: prefab = Entity.MudPrefab; break;
+            case ItemKind.Spike: prefab = Entity.SpikePrefab; break;
+            default: return;
+        }
         if (prefab == null) return;
 
-        GameObject go = Instantiate(prefab, new Vector3(m.X, 0, m.Z), prefab.transform.rotation);
-        if (!go.TryGetComponent(out SpawnableBonus bonus))
+        GameObject go;
+        if (isBonus)
         {
-            Destroy(go);
-            return;
+            // Pièces et trésors : posés au sol (SpawnableBonus.Start trouve la hauteur par lancer de rayon)
+            go = Instantiate(prefab, new Vector3(m.X, 0, m.Z), prefab.transform.rotation);
+            if (!go.TryGetComponent(out SpawnableBonus bonus))
+            {
+                Destroy(go);
+                return;
+            }
+            bonus.NetItemId = m.ItemId;
+            SpawnedTreasures.Add(go.transform);
         }
-        bonus.NetItemId = m.ItemId;
-        items[m.ItemId] = bonus;
-        SpawnedTreasures.Add(go.transform);
+        else
+        {
+            // Pièges : position exacte décidée par le serveur
+            go = Instantiate(prefab, new Vector3(m.X, m.Y, m.Z), Quaternion.identity);
+            go.AddComponent<NetWorldObject>().Id = m.ItemId;
+        }
+
+        items[m.ItemId] = new WorldObject { GameObject = go, Kind = m.Kind };
     }
 
-    /// <summary>Le serveur a attribué l'objet : il disparaît chez tout le monde.</summary>
+    /// <summary>Le serveur a retiré l'objet (ramassé ou consommé) : il disparaît chez tout le monde.</summary>
     private void OnItemTaken(ushort itemId, byte byPlayer)
     {
-        if (!items.TryGetValue(itemId, out SpawnableBonus bonus)) return;
+        if (!items.TryGetValue(itemId, out WorldObject obj)) return;
         items.Remove(itemId);
-        if (bonus == null) return;
+        if (obj.GameObject == null) return;
 
-        if (byPlayer == client.PlayerId)
-            GameMaster.PlayClip2D(bonus is Treasure ? "Treasure" : "Coin"); // le son n'est joué que pour celui qui ramasse
-        Destroy(bonus.gameObject);
+        if (obj.Kind == ItemKind.Coin || obj.Kind == ItemKind.Treasure)
+        {
+            if (byPlayer == client.PlayerId) // le son n'est joué que pour celui qui ramasse
+                GameMaster.PlayClip2D(obj.Kind == ItemKind.Treasure ? "Treasure" : "Coin");
+            Destroy(obj.GameObject);
+        }
+        else
+        {
+            // Piège : on laisse jouer l'animation de disparition
+            if (obj.GameObject.TryGetComponent(out Animator anim))
+                anim.Play(TrapFadeOutHash);
+            Destroy(obj.GameObject, 0.5f);
+        }
     }
+
+    /// <summary>
+    /// Ramassage par PROXIMITÉ : 10 fois par seconde, on regarde si le joueur local est près d'une pièce
+    /// ou d'un trésor, et on envoie une DEMANDE au serveur, qui vérifie la distance de son côté.
+    /// Plus fiable que les colliders (qui dépendent du type de collider, de leur taille et de l'ordre
+    /// d'exécution de la physique).
+    /// </summary>
+    private IEnumerator PickupLoop()
+    {
+        var wait = new WaitForSeconds(0.1f);
+        while (true)
+        {
+            yield return wait;
+            if (gameEnded || client == null) continue;
+            if (!syncs.TryGetValue(client.PlayerId, out NetPlayerSync me) || me == null) continue;
+
+            Vector3 myPos = me.transform.position;
+            foreach (KeyValuePair<ushort, WorldObject> kv in items)
+            {
+                WorldObject obj = kv.Value;
+                if (obj.GameObject == null || obj.Kind > ItemKind.Treasure) continue; // les pièges ne se ramassent pas
+                if (Time.time < obj.NextRequest) continue;
+
+                Vector3 delta = obj.GameObject.transform.position - myPos;
+                delta.y = 0;
+                if (delta.sqrMagnitude <= pickupRadius * pickupRadius)
+                {
+                    obj.NextRequest = Time.time + 0.5f; // si le serveur refuse, on réessaie dans 0,5 s
+                    client.RequestPickup(kv.Key);
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Règles du jeu (J4a)
 
     /// <summary>Points, arme et pièges de chaque joueur, tels que décidés par le serveur.</summary>
     private void OnStats(List<PlayerStats> stats)
@@ -186,12 +281,12 @@ public class NetworkingManager : GameManager
 
     private static string WeaponName(byte weapon)
     {
-        return weapon switch
+        switch (weapon)
         {
-            WeaponId.Sword => "Sword",
-            WeaponId.Bow => "Bow",
-            _ => "None",
-        };
+            case WeaponId.Sword: return "Sword";
+            case WeaponId.Bow: return "Bow";
+            default: return "None";
+        }
     }
 
     /// <summary>Le serveur corrige notre chronomètre local (il dérive légèrement avec le temps).</summary>
@@ -202,6 +297,43 @@ public class NetworkingManager : GameManager
         if (gameEnded) return;
         gameEnded = true;
         StartCoroutine(EndGame()); // les scores finaux ont été reçus juste avant (TCP garde l'ordre)
+    }
+
+    // ------------------------------------------------------------------ Combat et flèches (J4b)
+
+    /// <summary>
+    /// Un joueur a été touché. Les POINTS arrivent par StatsMessage ; ici on ne gère que la réaction :
+    /// le joueur touché (et lui seul) subit l'étourdissement et joue l'animation "Hit".
+    /// Les autres écrans voient cette animation par la synchronisation habituelle, ce qui évite
+    /// de la jouer deux fois (et de lancer des coroutines sur une copie distante).
+    /// </summary>
+    private void OnHit(byte attacker, byte target, byte damage)
+    {
+        if (target != client.PlayerId) return;
+        if (syncs.TryGetValue(target, out NetPlayerSync sync) && sync != null && sync.TryGetComponent(out Entity entity))
+            entity.TakeDamage(damage);
+    }
+
+    /// <summary>Une flèche part : on affiche son image, le serveur s'occupe de la simuler.</summary>
+    private void OnArrowSpawned(SpawnArrowMessage m)
+    {
+        if (Entity.ArrowPrefab == null || arrows.ContainsKey(m.ArrowId)) return;
+
+        var direction = new Vector3(m.Dx, m.Dy, m.Dz);
+        if (direction.sqrMagnitude < 0.0001f) return;
+
+        // Même orientation qu'en solo (Entity.FireArrow)
+        Quaternion rotation = Quaternion.LookRotation(direction) * Quaternion.Euler(0, 90f, 0);
+        GameObject go = Instantiate(Entity.ArrowPrefab, new Vector3(m.X, m.Y, m.Z), rotation);
+        go.AddComponent<ArrowVisual>().Initialize(direction);
+        arrows[m.ArrowId] = go;
+    }
+
+    private void OnArrowRemoved(ushort arrowId)
+    {
+        if (!arrows.TryGetValue(arrowId, out GameObject go)) return;
+        arrows.Remove(arrowId);
+        if (go != null) Destroy(go);
     }
 
     private void LeaveToMenu()

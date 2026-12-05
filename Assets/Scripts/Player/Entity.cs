@@ -102,6 +102,11 @@ public abstract class Entity : MonoBehaviour
     [HideInInspector]
     public NPlayer nPlayer;
 
+    protected float verticalVelocity;
+    private float lastGroundedTime;
+    private const float GroundGraceTime = 0.15f;  // on peut encore sauter/attaquer 0,15 s après avoir quitté le sol
+    private const float WalkSpeedFactor = 1f;   // vitesse avec l'arc
+    private bool CanActOnGround => Time.time - lastGroundedTime <= GroundGraceTime;
 
     protected virtual bool Start()
     {
@@ -176,15 +181,21 @@ public abstract class Entity : MonoBehaviour
         if (!(movementInput.x == 0 && movementInput.z == 0))
             transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(new(movementInput.x, 0, movementInput.z)), rotationSpeed * Time.deltaTime);
 
-        if (controller.isGrounded && movementInput.y < 0)
-            movementInput.y = -1;
-        movementInput.y -= gravity * Time.deltaTime;
+        // 2. Dans Update() : remplacez de "if (controller.isGrounded && movementInput.y < 0)" jusqu'à controller.Move(...)
+        if (controller.isGrounded && verticalVelocity <= 0)
+        {
+            lastGroundedTime = Time.time;
+            verticalVelocity = -speed;                      // petite poussée : garde le contact avec le sol
+        }
+        verticalVelocity -= gravity * speed * Time.deltaTime; // même gravité effective qu'avant en course
 
-        float i = states["Walk"] || states["Mud"] ? 0.4f : 1f; // Adjust speed based on walking or running state
+        float i = states["Mud"] ? 0.4f : states["Walk"] ? WalkSpeedFactor : 1f;
         if (states["Slow"]) i /= 2;
 
+        Vector3 move = new Vector3(movementInput.x, 0, movementInput.z) * (i * speed);
+        move.y = verticalVelocity;                          // la vitesse verticale n'est plus multipliée par i
         if (controller.enabled)
-            controller.Move(i * speed * Time.deltaTime * movementInput);
+            controller.Move(move * Time.deltaTime);
     }
 
     private Transform FindTargetInView(float viewAngle = 50, float viewDistance = 10)
@@ -236,7 +247,7 @@ public abstract class Entity : MonoBehaviour
         if (nPlayer == null)
             Instantiate(ArrowPrefab, arrowPosition, arrowRotation).AddComponent<Arrow>().Initialize(targetPosition + arrowDirection * 20, this);
         else
-            nPlayer.CmdSpawnArrow(arrowPosition, arrowRotation, targetPosition + arrowDirection * 20);
+            nPlayer.CmdSpawnArrow();
     }
 
     public virtual void EquipWeapon(string newWeapon)
@@ -263,7 +274,7 @@ public abstract class Entity : MonoBehaviour
 
     public void LaunchArrow()
     {
-        if (weapon != Weapon.Bow)
+        if (weapon != Weapon.Bow || (nPlayer && !nPlayer.IsLocalPlayer))   // garde ajoutée
             return;
 
         var t = FindTargetInView();
@@ -276,6 +287,11 @@ public abstract class Entity : MonoBehaviour
     {
         if (weapon != Weapon.Sword || (nPlayer && !nPlayer.IsLocalPlayer))
             return;
+        if (nPlayer != null) 
+        { 
+            nPlayer.SendSwordAttack(); 
+            return; 
+        }   // multijoueur : le serveur décide
 
         foreach (Transform target in FindTargetsInView())
             if (target.TryGetComponent(out Entity e)) // Vérifier si la cible est un joueur
@@ -290,6 +306,11 @@ public abstract class Entity : MonoBehaviour
     {
         if (weapon != Weapon.None || (nPlayer && !nPlayer.IsLocalPlayer))
             return;
+        if (nPlayer != null) 
+        { 
+            nPlayer.SendPunch(); 
+            return; 
+        }
 
         try
         {
@@ -299,7 +320,11 @@ public abstract class Entity : MonoBehaviour
         catch { }
     }
 
-    public void PlaySound(string name) => GameMaster.PlayClip2D(name);
+    public void PlaySound(string name)
+    {
+        if (nPlayer == null || nPlayer.IsLocalPlayer) GameMaster.PlayClip2D(name);
+        else GameMaster.PlayClipAt(name, transform.position);
+    }
 
     public void TakeDamage(int damage)
     {
@@ -325,6 +350,16 @@ public abstract class Entity : MonoBehaviour
 
     public virtual void ThrowTrap(string trapType)
     {
+        if (nPlayer != null)   // multijoueur : le serveur vérifie le stock et renvoie les compteurs
+        {
+            if (trapQuantities.ContainsKey(trapType) && trapQuantities[trapType] > 0)
+            {
+                GameMaster.PlayClip2D(trapType);
+                nPlayer.CmdSpawnObject(trapType);
+            }
+            return;
+        }
+
         if (trapQuantities.ContainsKey(trapType) && trapQuantities[trapType] > 0)
         {
             GameObject trapPrefab = trapType == "Mud" ? MudPrefab : SpikePrefab;
@@ -336,7 +371,7 @@ public abstract class Entity : MonoBehaviour
                 if (nPlayer == null)
                     Instantiate(trapPrefab, transform.position - transform.forward * 1.5f + Vector3.up * 0.1f, Quaternion.identity);
                 else
-                    nPlayer.CmdSpawnObject(trapType, transform.position - transform.forward * 1.5f + Vector3.up * 0.1f, Quaternion.identity);
+                    nPlayer.CmdSpawnObject(trapType);
             }
         }
     }
@@ -349,6 +384,8 @@ public abstract class Entity : MonoBehaviour
 
     private IEnumerator OnTriggerEnter(Collider other)
     {
+        if (nPlayer != null && !nPlayer.IsLocalPlayer) yield break;
+
         if (other.gameObject.CompareTag("Mud"))
         {
             foreach (var state in states.Keys.ToList())
@@ -411,18 +448,20 @@ public abstract class Entity : MonoBehaviour
 
     public void Jump()
     {
-        if (!controller.isGrounded || states["Attack"] || states["Hit"] || states["Mud"])
+        if (!CanActOnGround || states["Attack"] || states["Hit"] || states["Mud"])
             return;
 
         PlayAnimation(AnimIds.hashes[4]);
         animator.speed = 2f / jumpForce;
+        verticalVelocity = Mathf.Sqrt(jumpForce * 2f * gravity) * speed;
+        lastGroundedTime = -10f; // pas de double saut pendant le délai de grâce
         movementInput.y = Mathf.Sqrt(jumpForce * 2f * gravity);
         StartCoroutine(ResetAnimator());
     }
 
     public void Attack()
     {
-        if (!controller.isGrounded || states["Attack"] || states["Hit"] || states["Mud"])
+        if (!CanActOnGround || states["Attack"] || states["Hit"] || states["Mud"])
             return;
 
         int attackAnimationId = weapon switch

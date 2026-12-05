@@ -112,4 +112,10 @@ public class GameMaster : MonoBehaviour
         }
         Debug.Log("Solo mode set, prefabs updated.");
     }
+
+    public static void PlayClipAt(string clip, Vector3 position, float volume = 1f)
+    {
+        if (Instance.Sounds.TryGetValue(clip, out AudioClip c) && c != null)
+            AudioSource.PlayClipAtPoint(c, position, volume);
+    }
 }
