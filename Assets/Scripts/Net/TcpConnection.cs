@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -15,29 +16,34 @@ namespace TreasureNet
     ///
     ///   [taille : 4 octets][message : "taille" octets]
     ///
-    /// Un thread dédié lit le socket (Read bloque) et dépose les messages dans Inbox.
+    /// Un thread dédié lit le flux (Read bloque) et dépose les messages dans Inbox.
     /// Unity (thread principal) vide Inbox dans Update().
+    ///
+    /// Le flux peut être le flux brut du socket, ou un SslStream (TLS) qui l'enveloppe :
+    /// ce fichier n'a pas à savoir lequel, c'est NetSecurity qui choisit.
     /// </summary>
     public class TcpConnection
     {
         private const int MaxMessageSize = 64 * 1024; // protection : on refuse les tailles absurdes
 
         private readonly TcpClient client;
-        private readonly NetworkStream stream;
+        private readonly Stream stream;
         private readonly Thread readThread;
         private readonly object sendLock = new();
 
         public readonly ConcurrentQueue<NetMessage> Inbox = new();
         public volatile bool Connected = true;
 
-        // Compteurs pour mesurer la bande passante (jalon J5)
+        // Compteurs pour mesurer la bande passante (octets applicatifs, hors en-têtes TLS/TCP/IP)
         public long BytesSent, BytesReceived, MessagesSent, MessagesReceived;
 
-        public TcpConnection(TcpClient c)
+        public TcpConnection(TcpClient c) : this(c, c.GetStream()) { }
+
+        public TcpConnection(TcpClient c, Stream s)
         {
             client = c;
             client.NoDelay = true; // désactive l'algorithme de Nagle : envoie tout de suite (moins de latence)
-            stream = c.GetStream();
+            stream = s;
             readThread = new Thread(ReadLoop) { IsBackground = true };
         }
 

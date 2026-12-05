@@ -72,10 +72,21 @@ namespace TreasureNet
     public class WelcomeMessage : NetMessage
     {
         public byte PlayerId;
-        public int Token; // secret partagé, sert à authentifier le canal UDP
+        public int Token;                       // secret partagé, sert à authentifier le canal UDP
+        public byte[] UdpKey = new byte[0];     // clé secrète UDP, transmise par le canal TLS
         public override MsgType Type => MsgType.Welcome;
-        public override void Write(BinaryWriter w) { w.Write(PlayerId); w.Write(Token); }
-        public override void Read(BinaryReader r) { PlayerId = r.ReadByte(); Token = r.ReadInt32(); }
+
+        public override void Write(BinaryWriter w)
+        {
+            w.Write(PlayerId); w.Write(Token);
+            w.Write((byte)UdpKey.Length); w.Write(UdpKey);
+        }
+
+        public override void Read(BinaryReader r)
+        {
+            PlayerId = r.ReadByte(); Token = r.ReadInt32();
+            UdpKey = r.ReadBytes(r.ReadByte());
+        }
     }
 
     public abstract class PingPongMessage : NetMessage
@@ -537,6 +548,10 @@ namespace TreasureNet
                     MsgType.RemoveArrow => new RemoveArrowMessage(),
                     _ => null // type inconnu : on ignore
                 };
+
+                if (m == null) 
+                    return null;   // type inconnu : on évite de lever une exception à chaque paquet piégé/inconnu
+                
                 m.Read(r);
                 return m;
             }

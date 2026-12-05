@@ -50,9 +50,19 @@ public class NetCore : MonoBehaviour
         DontDestroyOnLoad(gameObject);
 
         NetLog.Log = Debug.Log;
-        Discovery = new LanDiscovery();
-        // Sans cela, le réseau s'arrête quand la fenêtre perd le focus
-        // (indispensable pour tester deux fenêtres sur le même PC).
+
+        try
+        {
+            var cert = Resources.Load<TextAsset>("TreasureHuntServerCert");
+            NetSecurity.Initialize(cert.bytes, "treasurehunt");
+        }
+        catch (Exception e) { Debug.LogError("[NetCore] certificat TLS non chargé : " + e.Message); }
+
+        foreach (string arg in Environment.GetCommandLineArgs())
+            if (arg == "-notls") 
+                NetSecurity.UseTls = false;   // pour la démonstration Wireshark
+
+        Discovery = new();        
         Application.runInBackground = true;
     }
 

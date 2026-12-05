@@ -4430,6 +4430,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: a9e6adf20ded8d24ebc1b134e2c9382d, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
+  joystickBase: {fileID: 1543989925}
 --- !u!1 &1319867024
 GameObject:
   m_ObjectHideFlags: 0
@@ -4570,6 +4571,7 @@ MonoBehaviour:
   - {fileID: 415047236}
   - {fileID: 454744580}
   - {fileID: 851085160}
+  pickupRadius: 1.5
 --- !u!1 &1430861060
 GameObject:
   m_ObjectHideFlags: 0

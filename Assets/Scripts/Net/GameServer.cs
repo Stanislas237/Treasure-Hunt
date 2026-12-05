@@ -76,12 +76,13 @@ namespace TreasureNet
             listener = new TcpListener(IPAddress.Any, port);
             listener.Start();
             udp = new UdpChannel(port); // TCP et UDP sont deux "espaces" de ports distincts : même numéro possible
+            InitSecurity();             // J5 : authentification des datagrammes UDP
             Phase = ServerPhase.Lobby;
             running = true;
 
             acceptThread = new Thread(AcceptLoop) { IsBackground = true };
             acceptThread.Start();
-            NetLog.Log("[Serveur] démarré sur le port " + port + " (TCP + UDP)");
+            NetLog.Log("[Serveur] démarré sur le port " + port + " (TCP" + (NetSecurity.UseTls ? "+TLS" : " sans TLS") + " + UDP authentifié)");
         }
 
         private void AcceptLoop()
@@ -91,9 +92,7 @@ namespace TreasureNet
                 try
                 {
                     TcpClient c = listener.AcceptTcpClient(); // bloque jusqu'à une nouvelle connexion
-                    var conn = new TcpConnection(c);
-                    conn.StartReading();
-                    pending.Enqueue(conn);
+                    AcceptConnection(c);                      // J5 : négociation TLS dans un thread dédié
                 }
                 catch
                 {
@@ -126,7 +125,10 @@ namespace TreasureNet
             foreach (RemotePlayer p in players.Values)
             {
                 while (p.Tcp.Inbox.TryDequeue(out NetMessage msg))
+                {
+                    if (!AllowMessage(p)) { p.Tcp.Disconnect(); break; } // J5 : limitation de débit
                     HandleTcp(p, msg);
+                }
 
                 if (!p.Tcp.Connected)
                 {
@@ -141,6 +143,7 @@ namespace TreasureNet
                     NetLog.Log("[Serveur] joueur " + leavingId + " (" + players[leavingId].Name + ") déconnecté");
                     players[leavingId].Tcp.Disconnect();
                     players.Remove(leavingId);
+                    DropSecurityState(leavingId); // J5 : clé UDP et compteurs
                 }
                 BroadcastLobby();
                 CheckStart(); // si les joueurs restants sont tous prêts, la partie peut démarrer
@@ -162,11 +165,11 @@ namespace TreasureNet
             switch (msg)
             {
                 case HelloMessage hello when p.Name == null: // un seul Hello accepté
-                    string name = hello.Name ?? "";
-                    p.Name = name.Length > 16 ? name[..16] : name;
+                    p.Name = SanitizeName(hello.Name, p.Id);  // J5 : nom nettoyé
                     // Welcome d'abord : TCP garde l'ordre, le client connaît donc son id
                     // avant de recevoir le premier état du lobby.
-                    p.Tcp.Send(new WelcomeMessage { PlayerId = p.Id, Token = p.Token });
+                    // J5 : le Welcome transporte la clé UDP du joueur (par TLS, donc confidentielle).
+                    p.Tcp.Send(new WelcomeMessage { PlayerId = p.Id, Token = p.Token, UdpKey = CreateUdpSession(p.Id) });
                     NetLog.Log("[Serveur] joueur " + p.Id + " = " + p.Name);
                     BroadcastLobby();
                     break;
@@ -185,27 +188,33 @@ namespace TreasureNet
             }
         }
 
+        /// <summary>
+        /// tout datagramme arrivé ici a déjà passé l'authentification (MAC valide, compteur jamais vu) :
+        /// packet.PlayerId est donc FIABLE. On n'identifie plus le joueur par son adresse IP, qui peut être
+        /// usurpée en UDP.
+        /// </summary>
         private void HandleUdp(UdpPacket packet)
         {
+            if (packet.PlayerId == 0 || !players.TryGetValue(packet.PlayerId, out RemotePlayer sender))
+                return;
+
+            // L'adresse UDP d'un joueur peut changer (autre réseau, nouveau port NAT) : comme le datagramme
+            // est authentifié, on suit sa dernière adresse sans risque.
+            if (!packet.From.Equals(sender.UdpEndPoint))
+                sender.UdpEndPoint = packet.From;
+
             switch (packet.Message)
             {
-                case UdpHelloMessage hello:
-                    // Le jeton prouve que ce datagramme vient d'un joueur connecté en TCP.
-                    if (players.TryGetValue(hello.PlayerId, out RemotePlayer owner) && owner.Token == hello.Token)
-                    {
-                        owner.UdpEndPoint = packet.From;
-                        udp.Send(new UdpHelloMessage { PlayerId = owner.Id, Token = owner.Token }, packet.From);
-                    }
+                case UdpHelloMessage _:
+                    udp.Send(new UdpHelloMessage { PlayerId = sender.Id }, packet.From);
                     break;
 
                 case PingMessage ping:
-                    if (FindByEndPoint(packet.From) != null) // on ignore les inconnus
-                        udp.Send(new PongMessage { Timestamp = ping.Timestamp }, packet.From);
+                    udp.Send(new PongMessage { Timestamp = ping.Timestamp }, packet.From);
                     break;
 
                 case PlayerStateMessage state:
-                    RemotePlayer sender = FindByEndPoint(packet.From);
-                    if (sender != null) HandleState(sender, state);
+                    HandleState(sender, state);
                     break;
             }
         }
@@ -257,8 +266,8 @@ namespace TreasureNet
             p.LastStateMs = now;
             p.HasState = true;
             p.RejectedInARow = 0;
-            
-            if ((s.Flags & StateFlags.Respawn) != 0) 
+
+            if ((s.Flags & StateFlags.Respawn) != 0)
                 OnPlayerRespawned(p);
         }
 
@@ -411,6 +420,7 @@ namespace TreasureNet
             udp?.Close();
             foreach (RemotePlayer p in players.Values) p.Tcp.Disconnect();
             players.Clear();
+            ClearSecurityState(); // J5
             Phase = ServerPhase.Lobby;
             NetLog.Log("[Serveur] arrêté");
         }

@@ -10,13 +10,13 @@ namespace TreasureNet
 
     /// <summary>
     /// Le client. Déroulement de la connexion :
-    ///   1. connexion TCP, envoi de Hello(nom)
-    ///   2. réception de Welcome(id, jeton)
-    ///   3. envoi de UdpHello(id, jeton) en UDP, répété jusqu'à l'écho du serveur
+    ///   1. connexion TCP, négociation TLS (le certificat du serveur doit être celui qu'on attend),
+    ///      puis envoi de Hello(nom)
+    ///   2. réception de Welcome(id, jeton, clé UDP) : la clé UDP arrive par le canal chiffré
+    ///   3. envoi de UdpHello(id, jeton) en UDP (authentifié), répété jusqu'à l'écho du serveur
     ///      (UDP peut perdre un paquet, donc on réessaie)
     ///   4. ensuite, ping TCP et ping UDP toutes les secondes
     ///
-    /// J2 : le client reçoit l'état du lobby et la commande de démarrage.
     /// Les événements (LobbyChanged, GameStarted, Disconnected) sont déclenchés dans Poll(),
     /// donc sur le thread principal de Unity : on peut y toucher à l'interface sans risque.
     /// </summary>
@@ -59,6 +59,9 @@ namespace TreasureNet
         public long UdpBytesSent => udp != null ? udp.BytesSent : 0;
         public long UdpBytesReceived => udp != null ? udp.BytesReceived : 0;
 
+        /// <summary>Datagrammes UDP reçus mais rejetés par l'authentification (MAC faux, rejeu).</summary>
+        public long UdpRejected => udp != null ? udp.RejectedDatagrams : 0;
+
         public void Connect(string host, int port, string playerName)
         {
             Status = ClientStatus.Connecting;
@@ -71,14 +74,19 @@ namespace TreasureNet
                     var task = c.ConnectAsync(host, port);
                     if (!task.Wait(3000)) { c.Close(); Status = ClientStatus.Failed; return; }
 
-                    var conn = new TcpConnection(c);
+                    // J5 : négociation TLS ; lève une exception si le certificat n'est pas celui attendu
+                    var conn = new TcpConnection(c, NetSecurity.WrapClient(c));
                     conn.StartReading();
                     serverUdp = new IPEndPoint(((IPEndPoint)c.Client.RemoteEndPoint).Address, port);
                     udp = new UdpChannel(0);
                     conn.Send(new HelloMessage { Name = playerName });
                     tcp = conn; // publié en dernier : Poll() ne l'utilise qu'une fois tout prêt
                 }
-                catch { Status = ClientStatus.Failed; }
+                catch (Exception e)
+                {
+                    NetLog.Log("[Client] connexion impossible : " + e.Message);
+                    Status = ClientStatus.Failed;
+                }
             }) { IsBackground = true }.Start();
         }
 
@@ -123,6 +131,7 @@ namespace TreasureNet
                     case WelcomeMessage w:
                         PlayerId = w.PlayerId;
                         token = w.Token;
+                        SetupUdpSecurity(w); // J5 : à partir de maintenant, tous les datagrammes sont authentifiés
                         welcomed = true;
                         Status = ClientStatus.Connected;
                         NetLog.Log("[Client] connecté, id = " + PlayerId);
@@ -154,7 +163,7 @@ namespace TreasureNet
                 switch (packet.Message)
                 {
                     case UdpHelloMessage _:
-                        if (!UdpReady) 
+                        if (!UdpReady)
                             NetLog.Log("[Client] canal UDP établi");
                         UdpReady = true;
                         break;

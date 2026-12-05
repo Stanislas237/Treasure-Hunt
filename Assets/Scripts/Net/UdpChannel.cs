@@ -10,7 +10,19 @@ namespace TreasureNet
     {
         public IPEndPoint From;
         public NetMessage Message;
+
+        /// <summary>
+        /// Joueur authentifié par le MAC du datagramme (0 = pas d'authentification, ex. découverte LAN).
+        /// Fiable : il ne peut être renseigné que par un datagramme dont le MAC est valide.
+        /// </summary>
+        public byte PlayerId;
     }
+
+    /// <summary>
+    /// Transforme un datagramme reçu en message. Retourne null pour le rejeter.
+    /// "authenticatedPlayerId" = le joueur dont le MAC a été validé.
+    /// </summary>
+    public delegate NetMessage UdpDecoder(byte[] data, int length, IPEndPoint from, out byte authenticatedPlayerId);
 
     /// <summary>
     /// Un socket UDP.
@@ -18,6 +30,10 @@ namespace TreasureNet
     /// Différences avec TCP : pas de connexion, pas de garantie de livraison, pas d'ordre,
     /// mais aucun délai de retransmission. UDP garde les frontières : 1 envoi = 1 datagramme,
     /// donc pas besoin de préfixer la taille.
+    ///
+    /// Sécurité : par défaut les messages sont envoyés tels quels (découverte LAN). Pour le jeu,
+    /// GameServer et GameClient installent un Encoder (ajoute compteur + MAC) et un Decoder
+    /// (vérifie MAC + compteur) : voir UdpSecurity.
     /// </summary>
     public class UdpChannel
     {
@@ -27,6 +43,15 @@ namespace TreasureNet
 
         public readonly ConcurrentQueue<UdpPacket> Inbox = new();
         public long BytesSent, BytesReceived, PacketsSent, PacketsReceived;
+
+        /// <summary>Datagrammes jetés par le décodeur (MAC faux, rejeu, contenu invalide).</summary>
+        public long RejectedDatagrams;
+
+        /// <summary>Si renseigné : fabrique les octets à envoyer. Retourne null pour ne rien envoyer.</summary>
+        public volatile Func<NetMessage, IPEndPoint, byte[]> Encoder;
+
+        /// <summary>Si renseigné : vérifie et décode chaque datagramme reçu.</summary>
+        public volatile UdpDecoder Decoder;
 
         // ---- Simulateur de mauvais réseau (pour les démos et les mesures) ----
         // Appliqué à ce qui est ENVOYÉ par ce canal. Ne concerne que l'UDP :
@@ -70,7 +95,9 @@ namespace TreasureNet
             int loss = SimulatedLossPercent;
             if (loss > 0 && rng.Next(100) < loss) return; // paquet "perdu" volontairement
 
-            byte[] data = MessageCodec.Serialize(m);
+            var encoder = Encoder;
+            byte[] data = encoder != null ? encoder(m, to) : MessageCodec.Serialize(m);
+            if (data == null) return; // pas de clé pour ce destinataire : on n'envoie rien
 
             int delay = SimulatedDelayMs;
             if (delay > 0)
@@ -123,9 +150,24 @@ namespace TreasureNet
                     Interlocked.Add(ref BytesReceived, data.Length);
                     Interlocked.Increment(ref PacketsReceived);
 
-                    NetMessage msg = MessageCodec.Deserialize(data, data.Length);
+                    NetMessage msg;
+                    byte authenticatedId = 0;
+                    var decoder = Decoder;
+                    try
+                    {
+                        msg = decoder != null
+                            ? decoder(data, data.Length, ep, out authenticatedId)
+                            : MessageCodec.Deserialize(data, data.Length);
+                    }
+                    catch
+                    {
+                        msg = null; // un datagramme piégé ne doit JAMAIS tuer le thread de réception
+                    }
+
                     if (msg != null)
-                        Inbox.Enqueue(new UdpPacket { From = new IPEndPoint(ep.Address, ep.Port), Message = msg });
+                        Inbox.Enqueue(new UdpPacket { From = new IPEndPoint(ep.Address, ep.Port), Message = msg, PlayerId = authenticatedId });
+                    else if (decoder != null)
+                        Interlocked.Increment(ref RejectedDatagrams);
                 }
                 catch (SocketException) { if (!running) break; }
                 catch (ObjectDisposedException) { break; }
