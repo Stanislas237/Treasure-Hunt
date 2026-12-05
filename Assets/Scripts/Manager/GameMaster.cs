@@ -69,7 +69,7 @@ public class GameMaster : MonoBehaviour
 
     public static void PlayClip2D(string clip, float volume = 1f)
     {
-        GameObject tempGO = new GameObject("TempAudio2D");
+        GameObject tempGO = new("TempAudio2D");
         AudioSource aSource = tempGO.AddComponent<AudioSource>();
         aSource.volume = volume;
         aSource.spatialBlend = 0f;
@@ -96,21 +96,8 @@ public class GameMaster : MonoBehaviour
 
     private void SetMultiplayerMode()
     {
-        foreach (var prefab in PrefabsToModify)
-        {
-            if (prefab.TryGetComponent(out NetworkIdentity ni))
-            {
-                ni.enabled = true;
-                NetworkClient.RegisterPrefab(prefab);
-            }
-
-            if (prefab.TryGetComponent(out NetworkTransformUnreliable nt))
-                nt.enabled = true;
-
-            if (!NetworkingManager.Instance.networkManager.spawnPrefabs.Contains(prefab))
-                NetworkingManager.Instance.networkManager.spawnPrefabs.Add(prefab);
-        }
-        Debug.Log("Multiplayer mode set, prefabs updated.");
+        // Les objets (pièces, pièges, flèches) seront gérés par le serveur au jalon J4
+        Debug.Log("Multiplayer mode set.");
     }
 
     private void SetSoloMode()

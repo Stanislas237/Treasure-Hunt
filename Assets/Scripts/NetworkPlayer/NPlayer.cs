@@ -1,145 +1,145 @@
-using UnityEngine;
-using Mirror;
 using TMPro;
+using UnityEngine;
 
-public class NPlayer : NetworkBehaviour
+/// <summary>
+/// Correspondance nom d'animation <-> numéro. On envoie 1 octet sur le réseau au lieu d'une chaîne
+/// de caractères ("Idle", "Run"...) : c'est de la bande passante économisée.
+/// </summary>
+public static class AnimIds
 {
+    public static readonly int[] hashes = { 
+        Animator.StringToHash("Idle"), 
+        Animator.StringToHash("Run"), 
+        Animator.StringToHash("Walk"), 
+        Animator.StringToHash("Hit"), 
+        Animator.StringToHash("Jump"), 
+        Animator.StringToHash("Slash"), 
+        Animator.StringToHash("Shot"), 
+        Animator.StringToHash("Punch") 
+    };
 
-    #region Synced Vars and Commands
-    [SyncVar(hook = nameof(OnTimeChanged))]
-    public float exactTime = 180;
+    public const byte Unknown = 255;
 
-    void OnTimeChanged(float _, float value)
+    public static byte ToId(int hash)
     {
-        if (isLocalPlayer)
-            GameManager.Instance.timeLeft = value;
+        for (int i = 0; i < hashes.Length; i++)
+            if (hashes[i] == hash) 
+                return (byte)i;
+        return Unknown;
     }
 
+    public static int ToHash(byte id) => id < hashes.Length ? hashes[id] : -1;
+}
 
-    [SyncVar(hook = nameof(OnNameChanged))]
+public class NPlayer : MonoBehaviour
+{
+    public bool IsLocalPlayer { get; private set; }
+
+    public byte NetId { get; private set; }
+
     public string playerName = string.Empty;
 
-    [Command]
-    void CmdSetName(string name) => playerName = name;
-
-    void OnNameChanged(string _, string value)
-    {
-        if (NameText != null)
-            NameText.text = value;
-    }
-
-
-    [SyncVar(hook = nameof(OnWeaponChanged))]
-    private string weapon = "None";
-
-    [Command(requiresAuthority = false)]
-    public void CmdSetWeapon(string name) => weapon = name;
-
-    void OnWeaponChanged(string _, string value) => player?.EquipWeapon(value);
-
-
-    [SyncVar(hook = nameof(OnAnimChanged))]
-    private string anim = "Idle";
-
-    [Command(requiresAuthority = false)]
-    public void CmdSetAnim(string name) => anim = name;
-
-    void OnAnimChanged(string _, string value) => animator?.Play(value);
-
-
-    [SyncVar(hook = nameof(OnPointsChanged))]
+    // J4 : deviendra une valeur décidée par le serveur
     public int BonusPoints;
 
-    [Command(requiresAuthority = false)]
-    public void CmdSetPoints(int value) => BonusPoints = value;
-
-    void OnPointsChanged(int _, int value) => playerUI?.UpdatePoints(value);
-
-
-    [Command(requiresAuthority = false)]
-    public void CmdSpawnArrow(Vector3 position, Quaternion rotation, Vector3 XtendedTarget, NetworkConnectionToClient _ = null)
-    {
-        var arrow = Instantiate(Entity.ArrowPrefab, position, rotation);
-        NetworkServer.Spawn(arrow, _);
-        NetworkingManager.NetworkDestroy(arrow, 6);
-        
-        TargetReceiveSpawnedArrow(_, arrow, XtendedTarget);
-    }
-
-    [TargetRpc]
-    private void TargetReceiveSpawnedArrow(NetworkConnection _, GameObject obj, Vector3 target)
-    {
-        if (isLocalPlayer)
-            obj.AddComponent<Arrow>().Initialize(target, player);
-    }
-
-    [Command(requiresAuthority = false)]
-    public void CmdSpawnObject(string name, Vector3 pos, Quaternion rot)
-    {
-        switch (name)
-        {
-            case "Coin":
-                NetworkServer.Spawn(Instantiate(GameManager.CoinPrefab, pos, rot));
-                break;
-            case "Treasure":
-                NetworkServer.Spawn(Instantiate(GameManager.TreasurePrefab, pos, rot));
-                break;
-            case "Mud":
-                NetworkServer.Spawn(Instantiate(Entity.MudPrefab, pos, rot));
-                break;
-            case "Spike":
-                NetworkServer.Spawn(Instantiate(Entity.SpikePrefab, pos, rot));
-                break;
-        }
-    }
-
-
-
-    [Command(requiresAuthority = false)]
-    public void CmdDestroyObject(GameObject obj, float timer) => NetworkingManager.NetworkDestroy(obj, timer);
-    #endregion
-
+    // Animation courante, lue par NetPlayerSync pour l'envoyer aux autres
+    public byte CurrentAnimId { get; private set; }
+    public byte AnimSeq { get; private set; }
 
     private static Transform TextDataParent;
     private Animator animator;
     private PlayerUI playerUI;
     private Player player;
-    private TextMeshProUGUI NameText = null;
+    private TextMeshProUGUI NameText;
+    private byte lastRemoteAnimId = AnimIds.Unknown;
+    private byte lastRemoteAnimSeq;
+    private bool remoteAnimInit;
 
-    public override void OnStartClient()
+    /// <summary>Appelé par NetworkingManager juste après l'Instantiate (remplace OnStartClient).</summary>
+    public void Initialize(byte id, string name, bool local)
     {
+        NetId = id;
+        playerName = name;
+        IsLocalPlayer = local;
         tag = "Player";
+
         if (TextDataParent == null)
         {
             TextDataParent = FindFirstObjectByType<Canvas>().transform.GetChild(0);
             TextDataParent.GetChild(0).gameObject.SetActive(false);
         }
 
-        animator = GetComponent<Animator>();
-        playerUI = GetComponent<PlayerUI>();
-        player = GetComponent<Player>();
+        TryGetComponent(out animator);
+        TryGetComponent(out playerUI);
+        TryGetComponent(out player);
 
+        // Étiquette (nom + points) au-dessus du joueur
         var txtCtn = Instantiate(TextDataParent.GetChild(0), TextDataParent);
         txtCtn.gameObject.SetActive(true);
         NameText = txtCtn.GetChild(0).GetComponent<TextMeshProUGUI>();
         NameText.text = playerName;
         playerUI.Initialize((RectTransform)txtCtn);
 
-        if (isLocalPlayer)
-            CmdSetName(GameManager.PlayerName);
-        else
+        if (!IsLocalPlayer)
             Destroy(txtCtn.GetChild(2).gameObject);
-
-        if (NetworkServer.active)
-            exactTime = GameManager.Instance.timeLeft;
     }
 
-    public override void OnStopClient()
+    private void OnDestroy()
     {
-        Destroy(playerUI.rectTransform.gameObject);
-        GameManager.Instance.Players.Remove(player);
+        if (playerUI != null && playerUI.rectTransform != null)
+            Destroy(playerUI.rectTransform.gameObject);
+        if (GameManager.Instance != null && player != null)
+            GameManager.Instance.Players.Remove(player);
+    }
 
-        if (isLocalPlayer)
-            Tools.LoadScene(name, "Menu");
+    // ------------------------------------------------------------------
+    // Animations
+    // ------------------------------------------------------------------
+
+    /// <summary>Appelé par Entity.PlayAnimation (joueur local) : mémorise l'animation à envoyer.</summary>
+    public void CmdSetAnim(int hash)
+    {
+        CurrentAnimId = AnimIds.ToId(hash);
+        unchecked { AnimSeq++; } // change à chaque appel : permet de rejouer deux fois la même animation
+    }
+
+    /// <summary>Appelé pour les joueurs distants : joue l'animation seulement si elle a changé.</summary>
+    public void ApplyRemoteAnim(byte animId, byte animSeq)
+    {
+        if (remoteAnimInit && animId == lastRemoteAnimId && animSeq == lastRemoteAnimSeq)
+            return;
+        remoteAnimInit = true;
+        lastRemoteAnimId = animId;
+        lastRemoteAnimSeq = animSeq;
+
+        int animHash = AnimIds.ToHash(animId);
+        if (animHash != -1 && animator != null)
+            animator.Play(animHash);
+    }
+
+    // ------------------------------------------------------------------
+    // Provisoire (J3) : ces méthodes gardent la compatibilité avec Entity/Player.
+    // Au jalon J4, elles enverront des messages au serveur, qui décidera.
+    // ------------------------------------------------------------------
+
+    public void CmdSetWeapon(string name) { }
+
+    public void CmdSetPoints(int value)
+    {
+        BonusPoints = value;
+        if (playerUI != null) 
+            playerUI.UpdatePoints(value);
+    }
+
+    public void CmdSpawnArrow(Vector3 position, Quaternion rotation, Vector3 XtendedTarget)
+        => Debug.LogWarning("[NPlayer] flèche : sera gérée par le serveur au jalon J4");
+
+    public void CmdSpawnObject(string name, Vector3 pos, Quaternion rot)
+        => Debug.LogWarning("[NPlayer] apparition d'objet '" + name + "' : sera gérée par le serveur au jalon J4");
+
+    public void CmdDestroyObject(GameObject obj, float timer)
+    {
+        if (obj != null) 
+            Destroy(obj, timer);
     }
 }

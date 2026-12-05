@@ -5,6 +5,9 @@ using System.Linq;
 
 public abstract class Entity : MonoBehaviour
 {
+    private static readonly int TrapFadeOutHash = Animator.StringToHash("TrapFadeOut");
+    private static readonly WaitForSeconds _waitForSeconds3 = new(3f);
+
     /// <summary>
     /// Player's speed settings.
     /// </summary>
@@ -65,7 +68,7 @@ public abstract class Entity : MonoBehaviour
     /// <summary>
     /// Dictionary to manage player states and their animations.
     /// </summary>
-    private Dictionary<string, bool> states = new()
+    private readonly Dictionary<string, bool> states = new()
     {
         { "Run", false },
         { "Walk", false },
@@ -110,11 +113,11 @@ public abstract class Entity : MonoBehaviour
         Sword.SetActive(weapon == Weapon.Sword); // Start with the sword hidden or shown based on the weapon
         Bow.SetActive(weapon == Weapon.Bow); // Start with the bow hidden or shown based on the weapon
 
-        controller = GetComponent<CharacterController>();
-        animator = GetComponent<Animator>();
+        TryGetComponent(out controller);
+        TryGetComponent(out animator);
 
         if (TryGetComponent(out nPlayer))
-            if (!nPlayer.isLocalPlayer)
+            if (!nPlayer.IsLocalPlayer)
             {
                 enabled = false;
                 return false;
@@ -130,10 +133,10 @@ public abstract class Entity : MonoBehaviour
         return true;
     }
 
-    private void PlayAnimation(string name)
+    private void PlayAnimation(int hash)
     {
-        animator?.Play(name);
-        nPlayer?.CmdSetAnim(name);
+        animator?.Play(hash);
+        nPlayer?.CmdSetAnim(hash);
     }
 
     protected IEnumerator ResetAnimator()
@@ -145,11 +148,11 @@ public abstract class Entity : MonoBehaviour
         states["Attack"] = false;
         states["Hit"] = false;
         if (states["Run"])
-            PlayAnimation("Run");
+            PlayAnimation(AnimIds.hashes[1]);
         else if (states["Walk"])
-            PlayAnimation("Walk");
+            PlayAnimation(AnimIds.hashes[2]);
         else
-            PlayAnimation("Idle");
+            PlayAnimation(AnimIds.hashes[0]);
     }
 
     private void ResetPos()
@@ -181,7 +184,7 @@ public abstract class Entity : MonoBehaviour
         if (states["Slow"]) i /= 2;
 
         if (controller.enabled)
-            controller.Move(movementInput * speed * i * Time.deltaTime);
+            controller.Move(i * speed * Time.deltaTime * movementInput);
     }
 
     private Transform FindTargetInView(float viewAngle = 50, float viewDistance = 10)
@@ -271,7 +274,7 @@ public abstract class Entity : MonoBehaviour
 
     public void SwordAttack()
     {
-        if (weapon != Weapon.Sword || (nPlayer && !nPlayer.isLocalPlayer))
+        if (weapon != Weapon.Sword || (nPlayer && !nPlayer.IsLocalPlayer))
             return;
 
         foreach (Transform target in FindTargetsInView())
@@ -285,7 +288,7 @@ public abstract class Entity : MonoBehaviour
 
     public void Punch()
     {
-        if (weapon != Weapon.None || (nPlayer && !nPlayer.isLocalPlayer))
+        if (weapon != Weapon.None || (nPlayer && !nPlayer.IsLocalPlayer))
             return;
 
         try
@@ -302,7 +305,7 @@ public abstract class Entity : MonoBehaviour
     {
         AddPoints(-damage); // Soustraire les points en fonction des dégâts subis
         states["Hit"] = true;
-        PlayAnimation("Hit");
+        PlayAnimation(AnimIds.hashes[3]);
         StartCoroutine(ResetAnimator());
     }
 
@@ -340,8 +343,8 @@ public abstract class Entity : MonoBehaviour
                 states[state] = false; // Réinitialiser tous les états
             states["Mud"] = true; // Activer l'état de boue
             animator.speed = 1; // Réinitialiser la vitesse de l'animation
-            PlayAnimation("Idle");
-            yield return new WaitForSeconds(3f); // Attendre 3 secondes pour simuler l'effet de la boue
+            PlayAnimation(AnimIds.hashes[0]);
+            yield return _waitForSeconds3; // Attendre 3 secondes pour simuler l'effet de la boue
             states["Mud"] = false; // Désactiver l'état de boue
             movementInput = Vector3.zero; // Arrêter le mouvement du joueur
 
@@ -350,7 +353,7 @@ public abstract class Entity : MonoBehaviour
         else if (other.gameObject.CompareTag("Spike"))
         {
             states["Slow"] = true; // Activer l'état de ralentissement
-            yield return new WaitForSeconds(3f); // Attendre 3 secondes pour simuler l'effet de ralentissement
+            yield return _waitForSeconds3; // Attendre 3 secondes pour simuler l'effet de ralentissement
             states["Slow"] = false; // Désactiver l'état de ralentissement
 
             TrapAnimation(); // Démarrer l'animation de disparition du piège
@@ -360,7 +363,7 @@ public abstract class Entity : MonoBehaviour
         {
             if (other && other.TryGetComponent(out Animator anim))
             {
-                anim.Play("TrapFadeOut"); // Jouer l'animation de disparition du piège
+                anim.Play(TrapFadeOutHash); // Jouer l'animation de disparition du piège
 
                 // Détruire l'objet bonus après application
                 if (other)
@@ -378,9 +381,8 @@ public abstract class Entity : MonoBehaviour
             return;
 
         movementInput = new(input.x, 0, input.y);
-        string state = weapon == Weapon.Bow ? "Walk" : "Run";
-        states[state] = true;
-        PlayAnimation(state);
+        states[weapon == Weapon.Bow ? "Walk" : "Run"] = true;
+        PlayAnimation(AnimIds.hashes[weapon == Weapon.Bow ? 2 : 1]);
         animator.speed = 1;
     }
 
@@ -391,7 +393,7 @@ public abstract class Entity : MonoBehaviour
 
         movementInput = Vector3.zero;
         states["Walk"] = states["Run"] = false;
-        PlayAnimation("Idle");
+        PlayAnimation(AnimIds.hashes[0]);
         animator.speed = 1;
     }
 
@@ -400,7 +402,7 @@ public abstract class Entity : MonoBehaviour
         if (!controller.isGrounded || states["Attack"] || states["Hit"] || states["Mud"])
             return;
 
-        PlayAnimation("Jump");
+        PlayAnimation(AnimIds.hashes[4]);
         animator.speed = 2f / jumpForce;
         movementInput.y = Mathf.Sqrt(jumpForce * 2f * gravity);
         StartCoroutine(ResetAnimator());
@@ -411,13 +413,13 @@ public abstract class Entity : MonoBehaviour
         if (!controller.isGrounded || states["Attack"] || states["Hit"] || states["Mud"])
             return;
 
-        string attackAnimation = weapon switch
+        int attackAnimationId = weapon switch
         {
-            Weapon.Sword => "Slash",
-            Weapon.Bow => "Shot",
-            _ => "Punch"
+            Weapon.Sword => 5,
+            Weapon.Bow => 6,
+            _ => 7
         };
-        PlayAnimation(attackAnimation);
+        PlayAnimation(AnimIds.hashes[attackAnimationId]);
         animator.speed = 1;
         states["Attack"] = true;
         StartCoroutine(ResetAnimator());

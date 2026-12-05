@@ -15,7 +15,7 @@ public abstract class SpawnableBonus : MonoBehaviour
     {
         if (other.gameObject.TryGetComponent(out Entity e))
         {
-            if (!e.nPlayer || e.nPlayer.isLocalPlayer)
+            if (!e.nPlayer || e.nPlayer.IsLocalPlayer)
                 ApplyBonus(e);
             if (NetworkServer.active)
                 NetworkServer.Destroy(gameObject);

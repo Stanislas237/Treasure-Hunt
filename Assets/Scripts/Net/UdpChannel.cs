@@ -1,0 +1,141 @@
+using System;
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
+
+namespace TreasureNet
+{
+    public struct UdpPacket
+    {
+        public IPEndPoint From;
+        public NetMessage Message;
+    }
+
+    /// <summary>
+    /// Un socket UDP.
+    ///
+    /// Différences avec TCP : pas de connexion, pas de garantie de livraison, pas d'ordre,
+    /// mais aucun délai de retransmission. UDP garde les frontières : 1 envoi = 1 datagramme,
+    /// donc pas besoin de préfixer la taille.
+    /// </summary>
+    public class UdpChannel
+    {
+        private readonly UdpClient udp;
+        private readonly Thread thread;
+        private volatile bool running = true;
+
+        public readonly ConcurrentQueue<UdpPacket> Inbox = new();
+        public long BytesSent, BytesReceived, PacketsSent, PacketsReceived;
+
+        // ---- Simulateur de mauvais réseau (pour les démos et les mesures) ----
+        // Appliqué à ce qui est ENVOYÉ par ce canal. Ne concerne que l'UDP :
+        // TCP retransmet les paquets perdus, on ne peut pas le "casser" en les jetant
+        public volatile int SimulatedLossPercent;  // 0 à 100 : % de datagrammes jetés
+        public volatile int SimulatedDelayMs;      // retard ajouté à chaque datagramme
+
+        private struct DelayedSend { public long ReleaseMs; public byte[] Data; public IPEndPoint To; }
+        private readonly ConcurrentQueue<DelayedSend> delayed = new();
+        private readonly Random rng = new(); // utilisé uniquement depuis le thread principal (Send)
+
+        /// <param name="localPort">Port d'écoute. 0 = le système choisit (pour un client).</param>
+        public UdpChannel(int localPort)
+        {
+            udp = new UdpClient(localPort); // IPv4
+
+            // Windows : sans ceci, un paquet envoyé vers un port fermé fait planter la réception
+            // (erreur 10054 "connection reset"). Sur les autres systèmes, on ignore l'erreur.
+            try { udp.Client.IOControl((IOControlCode)(-1744830452), new byte[] { 0 }, null); }
+            catch { }
+
+            thread = new Thread(ReceiveLoop) { IsBackground = true };
+            thread.Start();
+
+            new Thread(DelayLoop) { IsBackground = true }.Start();
+        }
+
+        /// <summary>
+        /// Autorise l'envoi vers l'adresse de diffusion (255.255.255.255) : un seul paquet
+        /// atteint TOUTES les machines du réseau local. Utilisé par la découverte de serveurs.
+        /// </summary>
+        public void EnableBroadcast()
+        {
+            udp.EnableBroadcast = true;
+        }
+
+        public void Send(NetMessage m, IPEndPoint to)
+        {
+            if (!running) return;
+
+            int loss = SimulatedLossPercent;
+            if (loss > 0 && rng.Next(100) < loss) return; // paquet "perdu" volontairement
+
+            byte[] data = MessageCodec.Serialize(m);
+
+            int delay = SimulatedDelayMs;
+            if (delay > 0)
+            {
+                // Le retard est constant : l'ordre des paquets est conservé (file FIFO)
+                delayed.Enqueue(new DelayedSend { ReleaseMs = NetClock.NowMs + delay, Data = data, To = to });
+                return;
+            }
+            RawSend(data, to);
+        }
+
+        private void RawSend(byte[] data, IPEndPoint to)
+        {
+            try
+            {
+                udp.Send(data, data.Length, to);
+                Interlocked.Add(ref BytesSent, data.Length);
+                Interlocked.Increment(ref PacketsSent);
+            }
+            catch { }
+        }
+
+        /// <summary>Thread qui libère les datagrammes retardés quand leur heure est venue.</summary>
+        private void DelayLoop()
+        {
+            while (running)
+            {
+                if (delayed.TryPeek(out DelayedSend d))
+                {
+                    long wait = d.ReleaseMs - NetClock.NowMs;
+                    if (wait <= 0)
+                    {
+                        delayed.TryDequeue(out d);
+                        RawSend(d.Data, d.To);
+                    }
+                    else Thread.Sleep((int)Math.Min(wait, 2));
+                }
+                else Thread.Sleep(2);
+            }
+        }
+
+        private void ReceiveLoop()
+        {
+            var ep = new IPEndPoint(IPAddress.Any, 0);
+            while (running)
+            {
+                try
+                {
+                    byte[] data = udp.Receive(ref ep); // bloque jusqu'à l'arrivée d'un datagramme
+                    Interlocked.Add(ref BytesReceived, data.Length);
+                    Interlocked.Increment(ref PacketsReceived);
+
+                    NetMessage msg = MessageCodec.Deserialize(data, data.Length);
+                    if (msg != null)
+                        Inbox.Enqueue(new UdpPacket { From = new IPEndPoint(ep.Address, ep.Port), Message = msg });
+                }
+                catch (SocketException) { if (!running) break; }
+                catch (ObjectDisposedException) { break; }
+            }
+        }
+
+        public void Close()
+        {
+            running = false;
+            try { udp.Close(); } catch { }
+        }
+    }
+}

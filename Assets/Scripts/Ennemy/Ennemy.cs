@@ -148,7 +148,7 @@ public class Ennemy : Entity
     {
         if (!controller.isGrounded || Time.time - lastJumpTime < jumpCooldown) return false;
         // Créer un rayon vers l'avant pour détecter un obstacle
-        Ray ray = new Ray(transform.position + Vector3.up * 0.35f, transform.forward);
+        Ray ray = new(transform.position + Vector3.up * 0.35f, transform.forward);
 
         // Si un obstacle est détecté dans un rayon de 1 unité
         if (Physics.Raycast(ray, 1f))

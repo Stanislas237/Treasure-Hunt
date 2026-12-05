@@ -8,6 +8,7 @@ public class PlayerUI : MonoBehaviour
     private TextMeshProUGUI textPoints;
     private TextMeshProUGUI nameText;
     private Image weaponIcon;
+    private Player player;
 
     public RectTransform rectTransform;
 
@@ -73,6 +74,7 @@ public class PlayerUI : MonoBehaviour
     public void Initialize(RectTransform RT)
     {
         rectTransform = RT;
+        TryGetComponent(out player);
         nameText = rectTransform.GetChild(0).GetComponent<TextMeshProUGUI>();
         textPoints = rectTransform.GetChild(1).GetComponent<TextMeshProUGUI>();
         weaponIcon = rectTransform.GetChild(2).GetComponent<Image>();
@@ -90,25 +92,22 @@ public class PlayerUI : MonoBehaviour
 
             static void LogOut()
             {
-                if (GameMaster.IsHost)
-                    GameManager.Instance.networkManager?.StopHost();
-                else
-                    GameManager.Instance.networkManager?.StopClient();
+                NetCore.Instance.Shutdown();
                 Tools.LoadScene("PlayerUI", "Menu");
             }
         }
 
-        if (!TryGetComponent(out NPlayer nPlayer) || nPlayer.isLocalPlayer)
+        if (!TryGetComponent(out NPlayer nPlayer) || nPlayer.IsLocalPlayer)
         {
             nameText.text = GameManager.PlayerName;
             foreach (Transform b in p.GetChild(1))
-                b.GetComponent<Button>().onClick.AddListener(() => GetComponent<Player>().ThrowTrap(b.name));
+                b.GetComponent<Button>().onClick.AddListener(() => player.ThrowTrap(b.name));
 
             var obj = p.Find(MobileButtonsName);
             if (obj != null)
             {
-                obj.GetChild(0).GetComponent<Button>().onClick.AddListener(() => GetComponent<Player>().Attack());
-                obj.GetChild(1).GetComponent<Button>().onClick.AddListener(() => GetComponent<Player>().Jump());
+                obj.GetChild(0).GetComponent<Button>().onClick.AddListener(() => player.Attack());
+                obj.GetChild(1).GetComponent<Button>().onClick.AddListener(() => player.Jump());
             }
         }
     }

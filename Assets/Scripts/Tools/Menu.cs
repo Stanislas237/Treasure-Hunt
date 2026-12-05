@@ -1,14 +1,14 @@
 using TMPro;
-using Mirror;
 using UnityEngine;
 using System.Collections;
 using UnityEngine.SceneManagement;
 
 public class Menu : MonoBehaviour
 {
+    private static readonly int EnterNameHash = Animator.StringToHash("EnterName");
+    private static readonly WaitForSeconds _waitForSeconds0_3 = new(0.3f);
+    private static readonly int SearchingHash = Animator.StringToHash("Searching");
     private bool isSearchingServer = false;
-
-    private CustomDiscovery discovery = null;
 
     [SerializeField]
     Animator PanelAnimator;
@@ -27,11 +27,6 @@ public class Menu : MonoBehaviour
             PlayerPrefs.SetString("PlayerName", newText);
             PlayerPrefs.Save();
         });
-
-        discovery = GetComponent<CustomDiscovery>();
-        var manager = FindFirstObjectByType<NetworkManager>(FindObjectsInactive.Include);
-        if (manager)
-            Destroy(manager.gameObject);
     }
 
     public void OnClickHost()
@@ -45,7 +40,7 @@ public class Menu : MonoBehaviour
 
     IEnumerator Host()
     {
-        yield return new WaitForSeconds(0.3f);
+        yield return _waitForSeconds0_3;
 
         GameMaster.GameType = typeof(NetworkingManager);
         GameMaster.IsHost = true;
@@ -63,8 +58,9 @@ public class Menu : MonoBehaviour
 
     IEnumerator Join()
     {
-        PanelAnimator.Play("Searching");
-        discovery.onServerDiscovered = address =>
+        PanelAnimator.Play(SearchingHash);
+        var discovery = NetCore.Instance.Discovery;
+        discovery.ServerFound = (address, port, hostName) =>
         {
             GameMaster.IsHost = false;
             GameMaster.Address = address;
@@ -72,12 +68,12 @@ public class Menu : MonoBehaviour
         };
 
         GameMaster.GameType = typeof(NetworkingManager);
-        discovery?.StartDiscovery();
+        discovery.StartSearching();
 
         yield return null;
         yield return new WaitForSeconds(PanelAnimator.GetCurrentAnimatorStateInfo(0).length);
-        
-        discovery?.StopDiscovery();
+
+        discovery.Stop();
         isSearchingServer = false;
     }
 
@@ -92,7 +88,7 @@ public class Menu : MonoBehaviour
 
     IEnumerator Play()
     {
-        yield return new WaitForSeconds(0.3f);
+        yield return _waitForSeconds0_3;
 
         GameMaster.GameType = typeof(GameManager);
         Tools.LoadScene(name, "Game");
@@ -102,7 +98,7 @@ public class Menu : MonoBehaviour
     {
         if (string.IsNullOrEmpty(GameManager.PlayerName))
         {
-            PanelAnimator.Play("EnterName");
+            PanelAnimator.Play(EnterNameHash);
             GameMaster.PlayClip2D("Error");
         }
         return string.IsNullOrEmpty(GameManager.PlayerName);
@@ -112,7 +108,7 @@ public class Menu : MonoBehaviour
 
 public static class Tools
 {
-    public static void LoadScene(string MyName, string name)
+    public static void LoadScene(string _, string name)
     {
         SceneManager.LoadScene(name);
     }
