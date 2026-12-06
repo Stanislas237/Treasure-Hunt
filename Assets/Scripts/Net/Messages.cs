@@ -47,6 +47,9 @@ namespace TreasureNet
         SpawnArrow = 25,        // serveur -> clients : une flèche part
         RemoveArrow = 26,       // serveur -> clients : la flèche disparaît
 
+        // --- Messages de feedback réseau (support de la congestion et optimisations) ---
+        Feedback = 27,          // UDP  client -> serveur : compte-rendu de réception (congestion)
+
     }
 
     /// <summary>
@@ -54,6 +57,8 @@ namespace TreasureNet
     /// </summary>
     public abstract class NetMessage
     {
+        protected const int MaxPlayersAccepted = 64; // garde-fou contre un message malveillant
+
         public abstract MsgType Type { get; }
         public virtual void Write(BinaryWriter w) { }
         public virtual void Read(BinaryReader r) { }
@@ -140,7 +145,6 @@ namespace TreasureNet
     /// </summary>
     public class LobbyStateMessage : NetMessage
     {
-        private const int MaxPlayersAccepted = 8; // garde-fou contre un message malveillant
         public List<LobbyPlayer> Players = new();
 
         public override MsgType Type => MsgType.LobbyState;
@@ -207,9 +211,8 @@ namespace TreasureNet
     /// </summary>
     public class PlayerStateMessage : NetMessage
     {
-        public uint Seq;
         public float X, Y, Z;
-        public float Yaw;     // rotation autour de l'axe vertical (degrés)
+        public float Yaw;     // degrés ; transmis sur 1 octet (pas de 1,4°)
         public byte AnimId;   // animation en cours (voir AnimIds côté Unity)
         public byte AnimSeq;  // incrémenté à chaque (re)lancement : permet de rejouer deux fois la même animation
         public byte Flags;
@@ -218,17 +221,19 @@ namespace TreasureNet
 
         public override void Write(BinaryWriter w)
         {
-            w.Write(Seq);
-            w.Write(X); w.Write(Y); w.Write(Z);
-            w.Write(Yaw);
+            w.Write(Quant.PositionToShort(X));
+            w.Write(Quant.PositionToShort(Y));
+            w.Write(Quant.PositionToShort(Z));
+            w.Write(Quant.YawToByte(Yaw));
             w.Write(AnimId); w.Write(AnimSeq); w.Write(Flags);
         }
 
         public override void Read(BinaryReader r)
         {
-            Seq = r.ReadUInt32();
-            X = r.ReadSingle(); Y = r.ReadSingle(); Z = r.ReadSingle();
-            Yaw = r.ReadSingle();
+            X = Quant.ShortToPosition(r.ReadInt16());
+            Y = Quant.ShortToPosition(r.ReadInt16());
+            Z = Quant.ShortToPosition(r.ReadInt16());
+            Yaw = Quant.ByteToYaw(r.ReadByte());
             AnimId = r.ReadByte(); AnimSeq = r.ReadByte(); Flags = r.ReadByte();
         }
     }
@@ -249,7 +254,6 @@ namespace TreasureNet
     /// </summary>
     public class SnapshotMessage : NetMessage
     {
-        private const int MaxPlayersAccepted = 8;
         public uint Tick;
         public List<PlayerSnapshot> Players = new();
 
@@ -262,8 +266,10 @@ namespace TreasureNet
             foreach (PlayerSnapshot p in Players)
             {
                 w.Write(p.Id);
-                w.Write(p.X); w.Write(p.Y); w.Write(p.Z);
-                w.Write(p.Yaw);
+                w.Write(Quant.PositionToShort(p.X));
+                w.Write(Quant.PositionToShort(p.Y));
+                w.Write(Quant.PositionToShort(p.Z));
+                w.Write(Quant.YawToByte(p.Yaw));
                 w.Write(p.AnimId); w.Write(p.AnimSeq);
             }
         }
@@ -279,9 +285,12 @@ namespace TreasureNet
                 Players.Add(new PlayerSnapshot
                 {
                     Id = r.ReadByte(),
-                    X = r.ReadSingle(), Y = r.ReadSingle(), Z = r.ReadSingle(),
-                    Yaw = r.ReadSingle(),
-                    AnimId = r.ReadByte(), AnimSeq = r.ReadByte(),
+                    X = Quant.ShortToPosition(r.ReadInt16()),
+                    Y = Quant.ShortToPosition(r.ReadInt16()),
+                    Z = Quant.ShortToPosition(r.ReadInt16()),
+                    Yaw = Quant.ByteToYaw(r.ReadByte()),
+                    AnimId = r.ReadByte(),
+                    AnimSeq = r.ReadByte(),
                 });
             }
         }
@@ -369,7 +378,6 @@ namespace TreasureNet
     /// </summary>
     public class StatsMessage : NetMessage
     {
-        private const int MaxPlayersAccepted = 8;
         public List<PlayerStats> Players = new();
 
         public override MsgType Type => MsgType.Stats;
@@ -490,6 +498,22 @@ namespace TreasureNet
     }
 
 
+    // ------------------------------------------------------------------ Messages de feedback réseau
+
+    /// <summary>
+    /// Compte-rendu envoyé chaque seconde par le client au serveur : "j'ai perdu X % des snapshots,
+    /// mon ping est de Y ms". Le serveur s'en sert pour adapter sa cadence d'envoi (voir HandleFeedback).
+    /// </summary>
+    public class FeedbackMessage : NetMessage
+    {
+        public byte LossPercent;
+        public ushort RttMs;
+        public override MsgType Type => MsgType.Feedback;
+        public override void Write(BinaryWriter w) { w.Write(LossPercent); w.Write(RttMs); }
+        public override void Read(BinaryReader r) { LossPercent = r.ReadByte(); RttMs = r.ReadUInt16(); }
+    }
+
+
     // ------------------------------------------------------------------ Codec
 
     /// <summary>
@@ -546,6 +570,7 @@ namespace TreasureNet
                     MsgType.Hit => new HitMessage(),
                     MsgType.SpawnArrow => new SpawnArrowMessage(),
                     MsgType.RemoveArrow => new RemoveArrowMessage(),
+                    MsgType.Feedback => new FeedbackMessage(),
                     _ => null // type inconnu : on ignore
                 };
 

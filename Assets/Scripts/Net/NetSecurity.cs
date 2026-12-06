@@ -31,7 +31,7 @@ namespace TreasureNet
         /// <summary>Désactivable pour la démonstration (lancer le jeu avec l'argument -notls).</summary>
         public static bool UseTls = true;
 
-        private const int HandshakeTimeoutMs = 5000;
+        private const int HandshakeTimeoutMs = 10000; // une négociation RSA + TLS peut être lente quand la machine est très chargée
         private const string ServerName = "treasure-hunt"; // nom attendu (sans importance avec l'épinglage)
 
         private static X509Certificate2 serverCertificate;

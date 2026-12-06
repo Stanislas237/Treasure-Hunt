@@ -40,8 +40,12 @@ public class NetCore : MonoBehaviour
     /// <summary>Vrai si ce PC héberge la partie.</summary>
     public bool IsHost => Server != null && Server.IsRunning;
 
+    /// <summary>Plafond de débit simulé sur l'UDP sortant du serveur, en octets/s (0 = illimité).</summary>
+    public int SimBandwidthBps { get; private set; }
+
     private string hostName = "";
     private long nextAdvertiseTryMs;
+
 
     private void Awake()
     {
@@ -72,6 +76,12 @@ public class NetCore : MonoBehaviour
         Client?.Poll();
         Discovery.Poll();
         UpdateAdvertising();
+    }
+
+    public void SetBandwidthLimit(int bytesPerSecond)
+    {
+        SimBandwidthBps = Mathf.Clamp(bytesPerSecond, 0, 1000000);
+        Server?.SetBandwidthLimit(SimBandwidthBps);
     }
 
     /// <summary>
@@ -147,6 +157,7 @@ public class NetCore : MonoBehaviour
     {
         SimLossPercent = 0;
         SimDelayMs = 0;
+        SimBandwidthBps = 0;
         Discovery?.Stop();
         Client?.Stop();
         Server?.Stop();

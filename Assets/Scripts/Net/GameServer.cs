@@ -20,9 +20,10 @@ namespace TreasureNet
     /// </summary>
     public partial class GameServer
     {
-        public const int MaxPlayers = 4;
+        /// <summary>Nombre maximal de joueurs. Modifiable pour les tests de charge (LoadTest).</summary>
+        public static int MaxPlayers = 4;
 
-        public const int MinPlayers = 2;
+        public const int MinPlayers = 1;
 
         private class RemotePlayer
         {
@@ -37,10 +38,14 @@ namespace TreasureNet
             public bool HasState;
             public float X, Y, Z, Yaw;
             public byte AnimId, AnimSeq;
-            public uint LastSeq;
             public long LastStateMs;
             public int RejectedInARow;
             public long NextCorrectionMs;
+
+            // Contrôle de congestion (J6) : ce joueur reçoit 1 snapshot sur "SnapshotDivisor"
+            public int SnapshotDivisor = 1;
+            public uint SnapshotTick;      // numéro propre à CE joueur : ses pertes se mesurent sur sa propre suite
+            public int GoodFeedbacks;      // comptes-rendus "réseau sain" consécutifs
         }
 
         // ---- Règles de validation des positions (J3) ----
@@ -61,7 +66,7 @@ namespace TreasureNet
         private UdpChannel udp;
         private volatile bool running;
 
-        private uint snapshotTick;
+        private uint snapshotIndex; // compteur global de snapshots (avant filtrage par joueur)
         private long nextSnapshotMs;
 
         /// <summary>Nombre de mises à jour de position refusées (pour le HUD et le rapport).</summary>
@@ -189,7 +194,7 @@ namespace TreasureNet
         }
 
         /// <summary>
-        /// tout datagramme arrivé ici a déjà passé l'authentification (MAC valide, compteur jamais vu) :
+        /// J5 : tout datagramme arrivé ici a déjà passé l'authentification (MAC valide, compteur jamais vu) :
         /// packet.PlayerId est donc FIABLE. On n'identifie plus le joueur par son adresse IP, qui peut être
         /// usurpée en UDP.
         /// </summary>
@@ -216,6 +221,10 @@ namespace TreasureNet
                 case PlayerStateMessage state:
                     HandleState(sender, state);
                     break;
+
+                case FeedbackMessage feedback:
+                    HandleFeedback(sender, feedback);
+                    break;
             }
         }
 
@@ -234,7 +243,6 @@ namespace TreasureNet
         private void HandleState(RemotePlayer p, PlayerStateMessage s)
         {
             if (Phase != ServerPhase.InGame) return;
-            if (p.HasState && s.Seq <= p.LastSeq) return;
 
             if (!IsFinite(s.X) || !IsFinite(s.Y) || !IsFinite(s.Z) || !IsFinite(s.Yaw)) return;
             if (Math.Abs(s.X) > WorldLimitXZ || Math.Abs(s.Z) > WorldLimitXZ || s.Y < WorldMinY || s.Y > WorldMaxY)
@@ -262,7 +270,6 @@ namespace TreasureNet
 
             p.X = s.X; p.Y = s.Y; p.Z = s.Z; p.Yaw = s.Yaw;
             p.AnimId = s.AnimId; p.AnimSeq = s.AnimSeq;
-            p.LastSeq = s.Seq;
             p.LastStateMs = now;
             p.HasState = true;
             p.RejectedInARow = 0;
@@ -288,9 +295,10 @@ namespace TreasureNet
         }
 
         /// <summary>
-        /// Envoie à tous, en UDP, un snapshot contenant la position de tous les joueurs.
-        /// Fréquence réglable (NetConfig.ServerSnapshotRateHz) : plus c'est haut, plus c'est fluide,
-        /// mais plus ça consomme de bande passante.
+        /// Envoie en UDP un snapshot contenant la position de tous les joueurs.
+        /// Fréquence de base réglable (NetConfig.ServerSnapshotRateHz), puis RÉDUITE pour chaque joueur
+        /// dont le réseau est congestionné (voir HandleFeedback) : un joueur au diviseur 2 reçoit
+        /// un snapshot sur deux, etc.
         /// </summary>
         private void SendSnapshots()
         {
@@ -301,7 +309,7 @@ namespace TreasureNet
             nextSnapshotMs += interval;
             if (now - nextSnapshotMs > interval) nextSnapshotMs = now + interval; // rattrapage après un gel
 
-            var snap = new SnapshotMessage { Tick = ++snapshotTick };
+            var snap = new SnapshotMessage();
             foreach (RemotePlayer p in players.Values)
                 if (p.HasState)
                     snap.Players.Add(new PlayerSnapshot
@@ -310,9 +318,53 @@ namespace TreasureNet
                     });
             if (snap.Players.Count == 0) return;
 
+            snapshotIndex++;
             foreach (RemotePlayer p in players.Values)
-                if (p.UdpEndPoint != null)
-                    udp.Send(snap, p.UdpEndPoint);
+            {
+                if (p.UdpEndPoint == null) continue;
+                if (snapshotIndex % p.SnapshotDivisor != 0) continue; // ce joueur est ralenti : on saute ce snapshot
+
+                // Numéro PROPRE au joueur : s'il voit un trou (3 puis 5), c'est vraiment une perte réseau,
+                // pas un snapshot volontairement sauté par le serveur.
+                snap.Tick = ++p.SnapshotTick;
+                udp.Send(snap, p.UdpEndPoint); // sérialisé immédiatement : on peut réutiliser l'objet
+            }
+        }
+
+        // ------------------------------------------------------------ Contrôle de congestion (J6)
+
+        private const int MinSnapshotRateHz = 5;     // en dessous, le jeu devient injouable
+        private const int LossHighPercent = 5;       // au-delà : réseau jugé congestionné
+        private const int LossLowPercent = 1;        // en deçà : réseau jugé sain
+        private const int RttHighMs = 300;
+        private const int GoodFeedbacksToIncrease = 3;
+
+        /// <summary>
+        /// Chaque client envoie une fois par seconde un compte-rendu : "j'ai perdu X % des snapshots,
+        /// mon ping est de Y ms". Le serveur adapte alors la cadence de CE client avec la règle AIMD,
+        /// la même que celle de TCP :
+        ///   - Congestion  : diviser la cadence par 2 (décroissance MULTIPLICATIVE, rapide)
+        ///   - Réseau sain : l'augmenter d'un cran après 3 comptes-rendus favorables (croissance ADDITIVE, prudente)
+        /// Prudence à la hausse, rapidité à la baisse : c'est ce qui stabilise le réseau.
+        /// </summary>
+        private void HandleFeedback(RemotePlayer p, FeedbackMessage f)
+        {
+            int maxDivisor = Math.Max(1, NetConfig.ServerSnapshotRateHz / MinSnapshotRateHz);
+
+            if (f.LossPercent >= LossHighPercent || f.RttMs > RttHighMs)
+            {
+                p.SnapshotDivisor = Math.Min(maxDivisor, p.SnapshotDivisor * 2);
+                p.GoodFeedbacks = 0;
+            }
+            else if (f.LossPercent <= LossLowPercent)
+            {
+                if (++p.GoodFeedbacks >= GoodFeedbacksToIncrease && p.SnapshotDivisor > 1)
+                {
+                    p.SnapshotDivisor--;
+                    p.GoodFeedbacks = 0;
+                }
+            }
+            else p.GoodFeedbacks = 0; // zone intermédiaire : on ne change rien
         }
 
         /// <summary>Simulateur de mauvais réseau sur l'UDP sortant du serveur (démos et mesures).</summary>
@@ -357,9 +409,15 @@ namespace TreasureNet
             if (count < MinPlayers) return;
 
             Phase = ServerPhase.InGame;
-            snapshotTick = 0;
+            snapshotIndex = 0;
             nextSnapshotMs = 0;
-            foreach (RemotePlayer p in players.Values) p.HasState = false;
+            foreach (RemotePlayer p in players.Values)
+            {
+                p.HasState = false;
+                p.SnapshotDivisor = 1;
+                p.SnapshotTick = 0;
+                p.GoodFeedbacks = 0;
+            }
             OnGameStarting();
             Broadcast(new StartGameMessage());
             NetLog.Log("[Serveur] la partie commence avec " + count + " joueur(s)");
@@ -392,8 +450,8 @@ namespace TreasureNet
 
         private byte FreeId()
         {
-            for (byte id = 1; id <= MaxPlayers; id++)
-                if (!players.ContainsKey(id)) return id;
+            for (int id = 1; id <= MaxPlayers && id <= 250; id++)
+                if (!players.ContainsKey((byte)id)) return (byte)id;
             return 0;
         }
 
@@ -420,7 +478,7 @@ namespace TreasureNet
             udp?.Close();
             foreach (RemotePlayer p in players.Values) p.Tcp.Disconnect();
             players.Clear();
-            ClearSecurityState(); // J5
+            ClearSecurityState();
             Phase = ServerPhase.Lobby;
             NetLog.Log("[Serveur] arrêté");
         }

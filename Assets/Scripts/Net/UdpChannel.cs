@@ -59,6 +59,16 @@ namespace TreasureNet
         public volatile int SimulatedLossPercent;  // 0 à 100 : % de datagrammes jetés
         public volatile int SimulatedDelayMs;      // retard ajouté à chaque datagramme
 
+        /// <summary>
+        /// Plafond de débit simulé, en octets par seconde (0 = illimité). Imite une liaison SATURÉE :
+        /// ce qui dépasse le plafond est jeté. Contrairement à la perte aléatoire, la perte dépend ici
+        /// du débit envoyé : c'est ce qui permet de démontrer le contrôle de congestion (le serveur
+        /// réduit sa cadence, la perte disparaît).
+        /// </summary>
+        public volatile int SimulatedBandwidthBps;
+        private double bucketTokens;
+        private long bucketLastMs;
+
         private struct DelayedSend { public long ReleaseMs; public byte[] Data; public IPEndPoint To; }
         private readonly ConcurrentQueue<DelayedSend> delayed = new();
         private readonly Random rng = new(); // utilisé uniquement depuis le thread principal (Send)
@@ -99,6 +109,9 @@ namespace TreasureNet
             byte[] data = encoder != null ? encoder(m, to) : MessageCodec.Serialize(m);
             if (data == null) return; // pas de clé pour ce destinataire : on n'envoie rien
 
+            int cap = SimulatedBandwidthBps;
+            if (cap > 0 && !TakeTokens(data.Length, cap)) return; // liaison saturée : datagramme jeté
+
             int delay = SimulatedDelayMs;
             if (delay > 0)
             {
@@ -107,6 +120,24 @@ namespace TreasureNet
                 return;
             }
             RawSend(data, to);
+        }
+
+        /// <summary>
+        /// "Seau à jetons" : le seau se remplit à la vitesse du plafond ; envoyer un datagramme consomme
+        /// autant de jetons que d'octets. Seau vide = liaison saturée. Capacité : 250 ms de débit.
+        /// </summary>
+        private bool TakeTokens(int bytes, int bytesPerSecond)
+        {
+            long now = NetClock.NowMs;
+            double capacity = bytesPerSecond * 0.25;
+            if (bucketLastMs == 0) { bucketLastMs = now; bucketTokens = capacity; }
+
+            bucketTokens = Math.Min(capacity, bucketTokens + (now - bucketLastMs) * bytesPerSecond / 1000.0);
+            bucketLastMs = now;
+
+            if (bucketTokens < bytes) return false;
+            bucketTokens -= bytes;
+            return true;
         }
 
         private void RawSend(byte[] data, IPEndPoint to)

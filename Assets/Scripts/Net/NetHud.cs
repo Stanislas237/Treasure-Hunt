@@ -35,18 +35,28 @@ public class NetHud : MonoBehaviour
     private Font font;
     private NetStats stats;
 
+    private RectTransform safeRoot;      // zone sûre de l'écran (hors encoches et barres système)
+    private Transform contentRoot;       // contenu défilant des onglets
+    private ScrollRect scrollRect;
+    private Rect lastSafeArea;
+    private int lastScreenWidth, lastScreenHeight;
+
     private GameObject panel, statsTab, settingsTab;
     private Image tabStatsImage, tabSettingsImage;
 
-    private Text txtRole, txtLatency, txtJitter, txtLoss, txtRate, txtSecurity, txtServer;
+    private Text txtRole, txtLatency, txtJitter, txtLoss, txtRate, txtSecurity, txtServer, txtCongestion, txtExport;
     private Text txtPingGraph, txtRateGraph;
-    private Text lblSimLoss, lblSimDelay, lblClientRate, lblServerRate, lblInterp, lblNotHost;
-    private GameObject serverRateRow;
+    private Text lblSimLoss, lblSimDelay, lblSimBandwidth, lblClientRate, lblServerRate, lblInterp, lblNotHost;
+    private GameObject serverRateRow, simBandwidthRow;
     private MiniGraph pingGraph, rateGraph;
 
     private readonly List<float> pingSeries = new();
     private readonly List<float> rateSeries = new();
     private float nextRefresh;
+
+    // Débit UDP total du serveur (hôte uniquement), mesuré sur une seconde
+    private float serverUpBps, serverDownBps, serverRateTime;
+    private long serverLastSent, serverLastReceived;
 
     // ------------------------------------------------------------------ Cycle de vie
 
@@ -66,9 +76,14 @@ public class NetHud : MonoBehaviour
 
     private void Update()
     {
+        if (Screen.safeArea != lastSafeArea || Screen.width != lastScreenWidth || Screen.height != lastScreenHeight)
+            ApplySafeArea();
+
         Keyboard kb = Keyboard.current;
         if (kb != null && kb.f3Key.wasPressedThisFrame)
             Toggle();
+
+        UpdateServerRate();
 
         if (panel.activeSelf && Time.unscaledTime >= nextRefresh)
         {
@@ -81,6 +96,19 @@ public class NetHud : MonoBehaviour
     {
         pingGraph?.Dispose();
         rateGraph?.Dispose();
+    }
+
+    private void UpdateServerRate()
+    {
+        GameServer server = NetCore.Instance.Server;
+        if (server == null) return;
+        float dt = Time.unscaledTime - serverRateTime;
+        if (dt < 1f) return;
+        serverUpBps = (server.UdpBytesSent - serverLastSent) / dt;
+        serverDownBps = (server.UdpBytesReceived - serverLastReceived) / dt;
+        serverLastSent = server.UdpBytesSent;
+        serverLastReceived = server.UdpBytesReceived;
+        serverRateTime = Time.unscaledTime;
     }
 
     private void Toggle() => SetPanelVisible(!panel.activeSelf);
@@ -97,7 +125,29 @@ public class NetHud : MonoBehaviour
         settingsTab.SetActive(!statsVisible);
         tabStatsImage.color = statsVisible ? Accent : ButtonBg;
         tabSettingsImage.color = statsVisible ? ButtonBg : Accent;
+        if (scrollRect != null) scrollRect.verticalNormalizedPosition = 1f; // retour en haut
         Refresh();
+    }
+
+    /// <summary>
+    /// Cale l'interface dans la "zone sûre" : sur un téléphone, on évite les encoches, les coins arrondis
+    /// et les barres système ; sur PC, c'est tout l'écran. Recalculée si l'écran change (rotation, fenêtre).
+    /// </summary>
+    private void ApplySafeArea()
+    {
+        lastSafeArea = Screen.safeArea;
+        lastScreenWidth = Screen.width;
+        lastScreenHeight = Screen.height;
+        if (safeRoot == null || Screen.width <= 0 || Screen.height <= 0) return;
+
+        Vector2 min = lastSafeArea.position;
+        Vector2 max = lastSafeArea.position + lastSafeArea.size;
+        min.x /= Screen.width; min.y /= Screen.height;
+        max.x /= Screen.width; max.y /= Screen.height;
+
+        safeRoot.anchorMin = min;
+        safeRoot.anchorMax = max;
+        safeRoot.offsetMin = safeRoot.offsetMax = Vector2.zero;
     }
 
     // ------------------------------------------------------------------ Construction de l'interface
@@ -122,18 +172,27 @@ public class NetHud : MonoBehaviour
         scaler.referenceResolution = new Vector2(1280, 720);
         scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
         scaler.matchWidthOrHeight = 0.5f;
-        Transform root = canvasGo.transform;
+        // Tout le reste vit dans la zone sûre
+        var safeGo = new GameObject("SafeArea", typeof(RectTransform));
+        safeGo.transform.SetParent(canvasGo.transform, false);
+        safeRoot = (RectTransform)safeGo.transform;
+        ApplySafeArea();
+        Transform root = safeRoot;
 
         // Bouton NET : au milieu du bord gauche, toujours visible
         Button toggle = MakeButton(root, "NET", new Vector2(92, 56), Accent, Toggle);
         AnchorLeftMiddle((RectTransform)toggle.transform, new Vector2(8, 0));
 
-        // Panneau : s'agrandit tout seul selon son contenu
-        panel = new GameObject("Panel", typeof(RectTransform), typeof(Image), typeof(VerticalLayoutGroup), typeof(ContentSizeFitter));
+        // Panneau : toute la hauteur de la zone sûre (moins une marge), largeur fixe.
+        // Il ne peut donc JAMAIS dépasser de l'écran ; si le contenu est trop long, il défile.
+        panel = new GameObject("Panel", typeof(RectTransform), typeof(Image), typeof(VerticalLayoutGroup));
         panel.transform.SetParent(root, false);
         var prt = (RectTransform)panel.transform;
-        AnchorLeftMiddle(prt, new Vector2(110, 0));
-        prt.sizeDelta = new Vector2(500, 0);
+        prt.anchorMin = new Vector2(0f, 0f);
+        prt.anchorMax = new Vector2(0f, 1f);
+        prt.pivot = new Vector2(0f, 0.5f);
+        prt.anchoredPosition = new Vector2(110, 0);
+        prt.sizeDelta = new Vector2(500, -24); // largeur 500, hauteur = zone sûre - 24
         panel.GetComponent<Image>().color = PanelBg;
         var vlg = panel.GetComponent<VerticalLayoutGroup>();
         vlg.padding = new RectOffset(16, 16, 12, 14);
@@ -141,15 +200,14 @@ public class NetHud : MonoBehaviour
         vlg.childControlWidth = vlg.childControlHeight = true;
         vlg.childForceExpandWidth = true;
         vlg.childForceExpandHeight = false;
-        panel.GetComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 
-        // En-tête : titre + fermer
+        // En-tête : titre + fermer (toujours visible)
         GameObject header = MakeRow(panel.transform, 8);
         Text title = MakeText(header.transform, "Réseau", 26, TextMain, FontStyle.Bold);
         title.GetComponent<LayoutElement>().flexibleWidth = 1;
         MakeButton(header.transform, "X", new Vector2(56, 48), ButtonBg, () => SetPanelVisible(false));
 
-        // Onglets
+        // Onglets (toujours visibles, hors de la zone défilante)
         GameObject tabs = MakeRow(panel.transform, 8);
         Button bStats = MakeButton(tabs.transform, "Stats", new Vector2(0, 50), Accent, () => SetTab(true));
         Button bSettings = MakeButton(tabs.transform, "Réglages", new Vector2(0, 50), ButtonBg, () => SetTab(false));
@@ -158,6 +216,38 @@ public class NetHud : MonoBehaviour
         tabStatsImage = bStats.GetComponent<Image>();
         tabSettingsImage = bSettings.GetComponent<Image>();
 
+        // Zone défilante : occupe tout l'espace restant (souris : molette ; tactile : glisser)
+        var scrollGo = new GameObject("Scroll", typeof(RectTransform), typeof(Image), typeof(ScrollRect), typeof(RectMask2D), typeof(LayoutElement));
+        scrollGo.transform.SetParent(panel.transform, false);
+        scrollGo.GetComponent<Image>().color = Color.clear; // invisible, mais reçoit les glissements
+        var scrollElement = scrollGo.GetComponent<LayoutElement>();
+        scrollElement.flexibleHeight = 1f;
+        scrollElement.minHeight = 120f;
+
+        var contentGo = new GameObject("Content", typeof(RectTransform), typeof(VerticalLayoutGroup), typeof(ContentSizeFitter));
+        contentGo.transform.SetParent(scrollGo.transform, false);
+        var crt = (RectTransform)contentGo.transform;
+        crt.anchorMin = new Vector2(0f, 1f);
+        crt.anchorMax = new Vector2(1f, 1f);
+        crt.pivot = new Vector2(0.5f, 1f);
+        crt.anchoredPosition = Vector2.zero;
+        crt.sizeDelta = Vector2.zero;
+        var cvlg = contentGo.GetComponent<VerticalLayoutGroup>();
+        cvlg.spacing = 8;
+        cvlg.padding = new RectOffset(0, 0, 0, 8);
+        cvlg.childControlWidth = cvlg.childControlHeight = true;
+        cvlg.childForceExpandWidth = true;
+        cvlg.childForceExpandHeight = false;
+        contentGo.GetComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+        scrollRect = scrollGo.GetComponent<ScrollRect>();
+        scrollRect.content = crt;
+        scrollRect.horizontal = false;
+        scrollRect.vertical = true;
+        scrollRect.movementType = ScrollRect.MovementType.Clamped;
+        scrollRect.scrollSensitivity = 40f;
+        contentRoot = contentGo.transform;
+
         BuildStatsTab();
         BuildSettingsTab();
         SetTab(true);
@@ -165,7 +255,7 @@ public class NetHud : MonoBehaviour
 
     private void BuildStatsTab()
     {
-        statsTab = MakeColumn(panel.transform, "StatsTab");
+        statsTab = MakeColumn(contentRoot, "StatsTab");
         Transform t = statsTab.transform;
 
         txtRole = MakeText(t, "", 19, TextDim);
@@ -185,11 +275,22 @@ public class NetHud : MonoBehaviour
         MakeSection(t, "SÉCURITÉ");
         txtSecurity = MakeText(t, "", 19, TextMain);
         txtServer = MakeText(t, "", 19, TextDim);
+
+        MakeSection(t, "CONGESTION (CADENCE DE SNAPSHOTS PAR JOUEUR)");
+        txtCongestion = MakeText(t, "", 19, TextMain);
+
+        MakeSection(t, "EXPORT");
+        MakeButton(t, "Exporter les mesures (CSV)", new Vector2(0, 50), Accent, () =>
+        {
+            try { txtExport.text = "Fichier : " + stats.ExportCsv(); }
+            catch (Exception e) { txtExport.text = "Échec de l'export : " + e.Message; }
+        });
+        txtExport = MakeText(t, "", 16, TextDim);
     }
 
     private void BuildSettingsTab()
     {
-        settingsTab = MakeColumn(panel.transform, "SettingsTab");
+        settingsTab = MakeColumn(contentRoot, "SettingsTab");
         Transform t = settingsTab.transform;
         NetCore core = NetCore.Instance;
 
@@ -200,7 +301,10 @@ public class NetHud : MonoBehaviour
         lblSimDelay = MakeAdjustRow(t, out _,
             () => core.SetSimulation(core.SimLossPercent, core.SimDelayMs - 50),
             () => core.SetSimulation(core.SimLossPercent, core.SimDelayMs + 50));
-        MakeButton(t, "Tout remettre à zéro", new Vector2(0, 48), ButtonBg, () => core.SetSimulation(0, 0));
+        lblSimBandwidth = MakeAdjustRow(t, out simBandwidthRow,
+            () => core.SetBandwidthLimit(core.SimBandwidthBps <= 1000 ? 0 : core.SimBandwidthBps - 1000),
+            () => core.SetBandwidthLimit(core.SimBandwidthBps + 1000));
+        MakeButton(t, "Tout remettre à zéro", new Vector2(0, 48), ButtonBg, () => { core.SetSimulation(0, 0); core.SetBandwidthLimit(0); });
 
         MakeSection(t, "PARAMÈTRES DU JEU");
         lblClientRate = MakeAdjustRow(t, out _,
@@ -247,7 +351,8 @@ public class NetHud : MonoBehaviour
         txtLoss.color = lossTotal < 1f ? TextMain : (lossTotal < 5f ? Warn : Bad);
 
         txtRate.text = "UDP  envoi " + Rate(s.UdpUpBps) + "   réception " + Rate(s.UdpDownBps)
-                       + "\nTCP  envoi " + Rate(s.TcpUpBps) + "   réception " + Rate(s.TcpDownBps);
+                       + "\nTCP  envoi " + Rate(s.TcpUpBps) + "   réception " + Rate(s.TcpDownBps)
+                       + "\nSnapshots reçus : " + s.SnapshotsPerSec.ToString("F1") + " /s (pertes sur la dernière seconde : " + s.LossPercent.ToString("F0") + " %)";
 
         // Graphiques
         FillSeries(pingSeries, h => h.UdpPingMs);
@@ -275,12 +380,20 @@ public class NetHud : MonoBehaviour
                              + " | expulsions (flood) " + core.Server.FloodKicks;
         }
         else txtServer.gameObject.SetActive(false);
+
+        // Congestion : l'hôte voit la cadence de tous les joueurs, un client voit la sienne
+        txtCongestion.text = core.IsHost && core.Server != null
+            ? "Débit UDP du serveur : envoi " + Rate(serverUpBps) + "  réception " + Rate(serverDownBps)
+              + "\nCadence par joueur : " + core.Server.CongestionSummary()
+            : "Cadence reçue : " + s.SnapshotsPerSec.ToString("F1") + " snapshots/s (le serveur la réduit si le réseau est saturé)";
     }
 
     private void RefreshSettings(NetCore core)
     {
         lblSimLoss.text = "Perte simulée : " + core.SimLossPercent + " %";
         lblSimDelay.text = "Retard simulé : " + core.SimDelayMs + " ms";
+        lblSimBandwidth.text = "Débit max du serveur : " + (core.SimBandwidthBps <= 0 ? "illimité" : (core.SimBandwidthBps / 1000f).ToString("F0") + " ko/s");
+        simBandwidthRow.SetActive(core.IsHost);
         lblClientRate.text = "Envoi du client : " + NetConfig.ClientSendRateHz + " /s";
         lblServerRate.text = "Snapshots du serveur : " + NetConfig.ServerSnapshotRateHz + " /s";
         lblInterp.text = "Retard d'interpolation : " + Mathf.RoundToInt(NetConfig.InterpolationDelaySec * 1000) + " ms";
@@ -437,7 +550,7 @@ public class NetHud : MonoBehaviour
     {
         var go = new GameObject("Graph", typeof(RectTransform), typeof(RawImage), typeof(LayoutElement));
         go.transform.SetParent(parent, false);
-        go.GetComponent<LayoutElement>().minHeight = go.GetComponent<LayoutElement>().preferredHeight = 84f;
+        go.GetComponent<LayoutElement>().minHeight = go.GetComponent<LayoutElement>().preferredHeight = 64f;
         return new MiniGraph(go.GetComponent<RawImage>());
     }
 

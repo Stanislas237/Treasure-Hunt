@@ -23,7 +23,7 @@ namespace TreasureNet
     public partial class GameServer
     {
         private const int MaxTcpMessagesPerSecond = 60; // un client normal en envoie quelques-uns par seconde
-        private const int MaxPendingHandshakes = 8;     // négociations TLS simultanées
+        private const int MaxPendingHandshakes = 16;    // négociations TLS simultanées (chacune coûte un calcul RSA)
 
         private class RateCounter
         {
@@ -52,6 +52,7 @@ namespace TreasureNet
             if (Interlocked.Increment(ref pendingHandshakes) > MaxPendingHandshakes)
             {
                 Interlocked.Decrement(ref pendingHandshakes);
+                NetLog.Log("[Serveur] trop de négociations TLS simultanées : connexion refusée (le client doit réessayer)");
                 try { client.Close(); } catch { }
                 return;
             }

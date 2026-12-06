@@ -17,6 +17,7 @@ namespace TreasureNet
     ///      (UDP peut perdre un paquet, donc on réessaie)
     ///   4. ensuite, ping TCP et ping UDP toutes les secondes
     ///
+    /// J2 : le client reçoit l'état du lobby et la commande de démarrage.
     /// Les événements (LobbyChanged, GameStarted, Disconnected) sont déclenchés dans Poll(),
     /// donc sur le thread principal de Unity : on peut y toucher à l'interface sans risque.
     /// </summary>
@@ -44,7 +45,9 @@ namespace TreasureNet
         // Mesure de la perte de paquets UDP : un trou dans les numéros de snapshot = paquet perdu
         public long SnapshotsReceived, SnapshotsLost;
         private uint lastSnapshotTick;
-        private uint stateSeq;
+
+        // Compte-rendu envoyé au serveur pour le contrôle de congestion (J6)
+        private long lastFeedbackMs, feedbackReceived, feedbackLost, gameStartedMs;
 
         private volatile TcpConnection tcp;
         private volatile UdpChannel udp;
@@ -104,7 +107,7 @@ namespace TreasureNet
             if (!UdpReady || udp == null) return;
             udp.Send(new PlayerStateMessage
             {
-                Seq = ++stateSeq, X = x, Y = y, Z = z, Yaw = yaw,
+                X = x, Y = y, Z = z, Yaw = yaw,
                 AnimId = animId, AnimSeq = animSeq, Flags = flags
             }, serverUdp);
         }
@@ -151,6 +154,8 @@ namespace TreasureNet
                         InGame = true;
                         lastSnapshotTick = 0;
                         SnapshotsReceived = SnapshotsLost = 0;
+                        feedbackReceived = feedbackLost = 0;
+                        gameStartedMs = NetClock.NowMs;
                         NetLog.Log("[Client] la partie commence");
                         GameStarted?.Invoke();
                         break;
@@ -205,6 +210,27 @@ namespace TreasureNet
                 lastPingMs = now;
                 t.Send(new PingMessage { Timestamp = NetClock.NowUs });
                 if (UdpReady) u.Send(new PingMessage { Timestamp = NetClock.NowUs }, serverUdp);
+            }
+
+            // J6 : une fois par seconde, on dit au serveur comment se passe la réception.
+            // Il en déduit s'il doit ralentir (congestion) ou accélérer notre cadence de snapshots.
+            if (InGame && UdpReady && now - lastFeedbackMs > 1000)
+            {
+                lastFeedbackMs = now;
+                long received = SnapshotsReceived - feedbackReceived;
+                long lost = SnapshotsLost - feedbackLost;
+                feedbackReceived = SnapshotsReceived;
+                feedbackLost = SnapshotsLost;
+
+                int lossPercent = received + lost > 0 ? (int)(100 * lost / (received + lost)) : 0;
+                if (received == 0 && lost == 0 && now - gameStartedMs > 3000)
+                    lossPercent = 100; // plus rien ne nous parvient depuis 1 s : coupure totale
+
+                u.Send(new FeedbackMessage
+                {
+                    LossPercent = (byte)Math.Min(100, lossPercent),
+                    RttMs = (ushort)Math.Max(0.0, Math.Min(65535.0, UdpPingMs)),
+                }, serverUdp);
             }
         }
 

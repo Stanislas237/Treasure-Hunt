@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
 using TreasureNet;
 using UnityEngine;
 
@@ -11,6 +14,7 @@ public struct NetSample
     public float UdpUpBps, UdpDownBps;       // octets par seconde (applicatifs)
     public float TcpUpBps, TcpDownBps;
     public float LossPercent;                // snapshots perdus pendant la dernière seconde
+    public float SnapshotsPerSec;            // cadence de snapshots réellement reçue (baisse en cas de congestion)
     public long SnapshotsReceived, SnapshotsLost; // cumul depuis le début de la partie
 }
 
@@ -22,7 +26,7 @@ public class NetStats : MonoBehaviour
 {
     public const int MaxHistory = 600;
 
-    public readonly List<NetSample> History = new List<NetSample>();
+    public readonly List<NetSample> History = new();
     public NetSample Latest { get; private set; }
     public event Action<NetSample> SampleTaken;
 
@@ -59,6 +63,7 @@ public class NetStats : MonoBehaviour
             TcpUpBps = (c.TcpBytesSent - lastTcpSent) / dt,
             TcpDownBps = (c.TcpBytesReceived - lastTcpRecv) / dt,
             LossPercent = snapRecv + snapLost > 0 ? 100f * snapLost / (snapRecv + snapLost) : 0f,
+            SnapshotsPerSec = snapRecv / dt,
             SnapshotsReceived = c.SnapshotsReceived,
             SnapshotsLost = c.SnapshotsLost,
         };
@@ -68,6 +73,29 @@ public class NetStats : MonoBehaviour
         History.Add(sample);
         if (History.Count > MaxHistory) History.RemoveAt(0);
         SampleTaken?.Invoke(sample);
+    }
+
+    /// <summary>
+    /// Écrit tout l'historique dans un fichier CSV (ouvrable dans Excel pour faire les graphiques du rapport).
+    /// Retourne le chemin du fichier.
+    /// </summary>
+    public string ExportCsv()
+    {
+        string path = Path.Combine(Application.persistentDataPath, "net_stats_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".csv");
+        var sb = new StringBuilder();
+        sb.AppendLine("temps_s;ping_tcp_ms;ping_udp_ms;udp_envoi_o_s;udp_reception_o_s;tcp_envoi_o_s;tcp_reception_o_s;perte_pct;snapshots_par_s");
+
+        CultureInfo fr = CultureInfo.GetCultureInfo("fr-FR"); // virgule décimale : Excel (français) lit directement
+        float t0 = History.Count > 0 ? History[0].Time : 0f;
+        foreach (NetSample s in History)
+            sb.AppendLine(string.Join(";",
+                (s.Time - t0).ToString("F0", fr), s.TcpPingMs.ToString("F1", fr), s.UdpPingMs.ToString("F1", fr),
+                s.UdpUpBps.ToString("F0", fr), s.UdpDownBps.ToString("F0", fr),
+                s.TcpUpBps.ToString("F0", fr), s.TcpDownBps.ToString("F0", fr),
+                s.LossPercent.ToString("F1", fr), s.SnapshotsPerSec.ToString("F1", fr)));
+
+        File.WriteAllText(path, sb.ToString(), new UTF8Encoding(true));
+        return path;
     }
 
     private void Baseline(GameClient c, float now)
