@@ -108,6 +108,13 @@ public abstract class Entity : MonoBehaviour
     private const float WalkSpeedFactor = 1f;   // vitesse avec l'arc
     private bool CanActOnGround => Time.time - lastGroundedTime <= GroundGraceTime;
 
+    /// <summary>Vrai pendant une attaque, un coup reçu ou la boue : les nouvelles entrées de déplacement sont différées.</summary>
+    protected bool IsBusy => states["Attack"] || states["Hit"] || states["Mud"];
+
+    private Vector2 desiredInput;      // dernière direction demandée (même ignorée pendant IsBusy) : reprise à la fin de l'action
+    private int currentAnimHash;
+    private Coroutine resetRoutine;
+
     protected virtual bool Start()
     {
         GameManager.Instance.Players.Add(this);
@@ -140,8 +147,23 @@ public abstract class Entity : MonoBehaviour
 
     private void PlayAnimation(int hash)
     {
+        // Les animations en boucle ne sont pas relancées si elles jouent déjà : évite les redémarrages
+        // et l'envoi réseau inutile à chaque InitMove (le joystick l'appelle à chaque frame).
+        bool looping = hash == AnimIds.hashes[0] || hash == AnimIds.hashes[1] || hash == AnimIds.hashes[2];
+        if (looping && hash == currentAnimHash)
+            return;
+
+        currentAnimHash = hash;
         animator?.Play(hash);
         nPlayer?.CmdSetAnim(hash);
+    }
+
+    /// <summary>Une seule coroutine de fin d'action à la fois : une ancienne ne peut plus couper une action plus récente.</summary>
+    private void RestartReset()
+    {
+        if (resetRoutine != null)
+            StopCoroutine(resetRoutine);
+        resetRoutine = StartCoroutine(ResetAnimator());
     }
 
     protected IEnumerator ResetAnimator()
@@ -152,6 +174,11 @@ public abstract class Entity : MonoBehaviour
         animator.speed = 1;
         states["Attack"] = false;
         states["Hit"] = false;
+        if (desiredInput != Vector2.zero && !states["Mud"])
+        {
+            ApplyMove(desiredInput); // la direction est toujours demandée : on reprend le déplacement
+            yield break;
+        }
         if (states["Run"])
             PlayAnimation(AnimIds.hashes[1]);
         else if (states["Walk"])
@@ -164,6 +191,7 @@ public abstract class Entity : MonoBehaviour
     {
         controller.enabled = false; // Désactiver le CharacterController pour éviter les problèmes de collision            
         transform.position = new Vector3(3.7f, 5f, 0); // Réinitialiser la position du joueur
+        verticalVelocity = 0f; // sinon la vitesse de chute accumulée est conservée après la réapparition
         AddPoints(-5); // Pénalité de points pour la mort
         controller.enabled = true; // Réactiver le CharacterController
     }
@@ -312,12 +340,9 @@ public abstract class Entity : MonoBehaviour
             return; 
         }
 
-        try
-        {
-            if (FindTargetInView(50, 2).TryGetComponent(out Entity e)) // Vérifier si la cible est un joueur
-                e.TakeDamage(0);
-        }
-        catch { }
+        Transform target = FindTargetInView(50, 2);
+        if (target != null && target.TryGetComponent(out Entity e)) // Vérifier si la cible est un joueur
+            e.TakeDamage(0);
     }
 
     public void PlaySound(string name)
@@ -330,8 +355,9 @@ public abstract class Entity : MonoBehaviour
     {
         AddPoints(-damage); // Soustraire les points en fonction des dégâts subis
         states["Hit"] = true;
+        animator.speed = 1; // un coup reçu pendant un saut ne doit pas jouer l'animation à vitesse x4
         PlayAnimation(AnimIds.hashes[3]);
-        StartCoroutine(ResetAnimator());
+        RestartReset();
     }
 
     public virtual void AddPoints(int points)
@@ -368,10 +394,7 @@ public abstract class Entity : MonoBehaviour
                 trapQuantities[trapType]--;
                 GameMaster.PlayClip2D(trapType);
 
-                if (nPlayer == null)
-                    Instantiate(trapPrefab, transform.position - transform.forward * 1.5f + Vector3.up * 0.1f, Quaternion.identity);
-                else
-                    nPlayer.CmdSpawnObject(trapType);
+                Instantiate(trapPrefab, transform.position - transform.forward * 1.5f + Vector3.up * 0.1f, Quaternion.identity);
             }
         }
     }
@@ -396,6 +419,8 @@ public abstract class Entity : MonoBehaviour
             yield return _waitForSeconds3; // Attendre 3 secondes pour simuler l'effet de la boue
             states["Mud"] = false; // Désactiver l'état de boue
             movementInput = Vector3.zero; // Arrêter le mouvement du joueur
+            if (desiredInput != Vector2.zero)
+                ApplyMove(desiredInput); // la direction est toujours demandée
 
             TrapAnimation(); // Démarrer l'animation de disparition du piège
         }
@@ -426,17 +451,26 @@ public abstract class Entity : MonoBehaviour
 
     protected void InitMove(Vector2 input)
     {
-        if (states["Attack"] || states["Hit"] || states["Mud"])
+        desiredInput = input;
+        if (IsBusy)
             return;
 
+        ApplyMove(input);
+    }
+
+    private void ApplyMove(Vector2 input)
+    {
+        bool bow = weapon == Weapon.Bow;
         movementInput = new(input.x, 0, input.y);
-        states[weapon == Weapon.Bow ? "Walk" : "Run"] = true;
-        PlayAnimation(AnimIds.hashes[weapon == Weapon.Bow ? 2 : 1]);
+        states["Walk"] = bow;
+        states["Run"] = !bow; // exclusifs : changer d'arme en courant ne laisse plus les deux à vrai
+        PlayAnimation(AnimIds.hashes[bow ? 2 : 1]);
         animator.speed = 1;
     }
 
     protected void StopMove()
     {
+        desiredInput = Vector2.zero;
         if (states["Mud"])
             return;
 
@@ -455,8 +489,7 @@ public abstract class Entity : MonoBehaviour
         animator.speed = 2f / jumpForce;
         verticalVelocity = Mathf.Sqrt(jumpForce * 2f * gravity) * speed;
         lastGroundedTime = -10f; // pas de double saut pendant le délai de grâce
-        movementInput.y = Mathf.Sqrt(jumpForce * 2f * gravity);
-        StartCoroutine(ResetAnimator());
+        RestartReset();
     }
 
     public void Attack()
@@ -473,7 +506,7 @@ public abstract class Entity : MonoBehaviour
         PlayAnimation(AnimIds.hashes[attackAnimationId]);
         animator.speed = 1;
         states["Attack"] = true;
-        StartCoroutine(ResetAnimator());
+        RestartReset();
     }
 
     public abstract string GetName();

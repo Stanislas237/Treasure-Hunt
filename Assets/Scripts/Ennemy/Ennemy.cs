@@ -1,22 +1,58 @@
 using UnityEngine;
 using System.Collections;
-using System.Collections.Generic;
 
+/// <summary>
+/// IA du mode solo. Elle décide toutes les DecisionInterval secondes et n'avance que sur du sol sûr
+/// (sondes verticales devant elle) : elle ne tombe plus dans le vide, sans dépendre d'un NavMesh.
+/// Les attaques sont conditionnées à la portée, à l'orientation et à un temps de récupération.
+/// </summary>
 public class Ennemy : Entity
 {
-    private readonly int attackRange = 4;
-    private readonly int escapeRange = 20;
-    private readonly float decisionInterval = 0.5f;
-    private readonly int jumpCooldown = 1;
+    // Distances en mètres (comparées au carré, voir FlatSqrDistance)
+    private const float AttackRange = 2f;
+    private const float EscapeRange = 4.5f;
+    private const float BowMinRange = 3f;
+    private const float BowMaxRange = 10f;
+
+    private const float DecisionInterval = 0.25f;
+    private const float JumpCooldown = 1f;
+    private const float ArrowAlertDuration = 1f;
+
+    // Temps de récupération entre deux attaques de l'IA (secondes, tirés au hasard dans l'intervalle).
+    // Le poing demande plus long : il étourdit la cible 1,37 s pour un clip de 1,10 s.
+    private const float MeleeCooldownMin = 1.2f, MeleeCooldownMax = 2.2f;
+    private const float PunchCooldownMin = 2f, PunchCooldownMax = 3f;
+    private const float BowCooldownMin = 1.5f, BowCooldownMax = 2.5f;
+
+    // Sondes de sol : on vérifie le sol tous les ProbeStep mètres jusqu'à ProbeDistance
+    private const float ProbeStep = 1f;
+    private const float ProbeDistance = 3f;
+    private const float MaxDrop = 1.2f;
+    private static readonly float[] ProbeAngles = { 0f, 45f, -45f, 90f, -90f, 135f, -135f, 180f };
+
+    // Détection de blocage : peu de progression pendant StuckDelay secondes alors qu'on veut avancer
+    private const float StuckDelay = 1f;
+    private const float StuckMinMove = 0.3f;
 
     private float lastJumpTime;
+    private float nextAttackTime;
+    private float arrowAlertUntil;
+    private float forcedUntil;
+    private float ignoreTreasureUntil;
+    private float stuckSince = -1f;
+    private Vector3 stuckPosition;
+    private Vector2 forcedDirection;
     private Transform closestTreasure;
+    private Transform ignoredTreasure;
     private bool isDodging;
     private bool isJumping;
-    private Vector2 escapeDirection = Vector2.zero;
 
-    [HideInInspector]
-    public bool PlayerIsShootingBow = false; // Placeholder for player bow shooting detection
+    /// <summary>Vrai pendant ArrowAlertDuration après qu'un tir a visé l'IA (renseigné par Entity.LaunchArrow).</summary>
+    public bool PlayerIsShootingBow
+    {
+        get => Time.time < arrowAlertUntil;
+        set => arrowAlertUntil = value ? Time.time + ArrowAlertDuration : 0f;
+    }
 
     [SerializeField]
     private Transform player;
@@ -24,141 +60,310 @@ public class Ennemy : Entity
     protected override bool Start()
     {
         base.Start();
-        InvokeRepeating(nameof(MakeDecision), 0f, decisionInterval);
+        InvokeRepeating(nameof(MakeDecision), 0f, DecisionInterval);
         InvokeRepeating(nameof(ThrowTrap), 10f, 10f);
         return true;
     }
 
-    void OnDisable() => CancelInvoke(nameof(MakeDecision));
+    private void OnDisable() => CancelInvoke();
 
-    void ThrowTrap() => ThrowTrap(Random.Range(0, 2) == 0 ? "Mud" : "Spike");
-
-    void MakeDecision()
+    // Le piège est posé derrière l'IA : inutile s'il n'y a personne à proximité
+    private void ThrowTrap()
     {
-        if (isDodging) return;
-        if (isJumping)
-            if (controller.isGrounded)
-                isJumping = false;
-            else
-                return;
-        if (CheckForJump())
+        if (player != null && FlatSqrDistance(player.position) <= 64f)
+            ThrowTrap(Random.Range(0, 2) == 0 ? "Mud" : "Spike");
+    }
+
+    private void MakeDecision()
+    {
+        if (isDodging || player == null)
             return;
 
-        FindClosestTreasure();
-
-        // Priorité 1: Si un trésor est proche, aller vers lui
-        if (closestTreasure != null)
+        if (isJumping)
         {
-            InitMove(GetDirectionTo(closestTreasure.position));
+            if (!controller.isGrounded)
+                return;
+            isJumping = false;
+        }
+
+        if (IsBusy)
+        {
+            stuckSince = -1f;
             return;
         }
 
-        // Priorité 2: Si le joueur attaque avec un arc, esquiver
+        // Contournement en cours après un blocage
+        if (Time.time < forcedUntil)
+        {
+            MoveSafe(forcedDirection * 0.75f);
+            return;
+        }
+
+        if (IsStuck())
+        {
+            StartSidestep();
+            return;
+        }
+
+        if (CheckForJump())
+            return;
+
+        // Priorité 1 : esquiver une flèche qui vient de partir
         if (PlayerIsShootingBow)
         {
             StartCoroutine(Dodge());
             return;
         }
 
-        float distanceToPlayer = (transform.position - player.position).sqrMagnitude;
-
-        // Priorité 3: Si proche du joueur, attaquer
-        if (distanceToPlayer <= attackRange)
+        // Priorité 2 : aller chercher le trésor le plus proche
+        FindClosestTreasure();
+        if (closestTreasure != null)
         {
-            Attack();
+            MoveSafe(GetDirectionTo(closestTreasure.position));
             return;
         }
-        
 
-        // Priorité 4: Comportement selon l'arme
+        // Priorité 3 : comportement de combat selon l'arme
+        float sqrDistance = FlatSqrDistance(player.position);
         switch (CurrentWeapon)
         {
-            case "None": default:
-                // Si désarmé, fuir
-                if (distanceToPlayer <= escapeRange)
-                    Escape();
-                else
-                    StopMove();
-                return;
             case "Sword":
-                InitMove(GetDirectionTo(player.position) * 0.75f);
-                return;
+                DecideSword(sqrDistance);
+                break;
             case "Bow":
-                InitMove(GetDirectionTo(player.position) * 0.75f);
-                Attack();
-                return;
+                DecideBow(sqrDistance);
+                break;
+            default:
+                DecideUnarmed(sqrDistance);
+                break;
         }
     }
 
-    void FindClosestTreasure()
+    private void DecideUnarmed(float sqrDistance)
     {
-        float closestDistance = Mathf.Infinity;
+        if (sqrDistance <= AttackRange * AttackRange)
+        {
+            if (Time.time >= nextAttackTime)
+                AttackPlayer(PunchCooldownMin, PunchCooldownMax);
+            else
+                Escape();
+        }
+        else if (sqrDistance <= EscapeRange * EscapeRange)
+            Escape();
+        else
+            StopMove();
+    }
+
+    private void DecideSword(float sqrDistance)
+    {
+        if (sqrDistance > AttackRange * AttackRange)
+            MoveSafe(GetDirectionTo(player.position) * 0.75f);
+        else if (Time.time >= nextAttackTime)
+            AttackPlayer(MeleeCooldownMin, MeleeCooldownMax);
+        else
+            StopMove();
+    }
+
+    private void DecideBow(float sqrDistance)
+    {
+        if (sqrDistance < BowMinRange * BowMinRange)
+            Escape(); // l'arc se joue à distance
+        else if (sqrDistance > BowMaxRange * BowMaxRange)
+            MoveSafe(GetDirectionTo(player.position) * 0.75f);
+        else if (Time.time >= nextAttackTime)
+            AttackPlayer(BowCooldownMin, BowCooldownMax);
+        else
+            StopMove();
+    }
+
+    /// <summary>S'arrête, fait face à la cible puis attaque : la glissade pendant l'attaque et les coups dans le vide disparaissent.</summary>
+    private void AttackPlayer(float cooldownMin, float cooldownMax)
+    {
+        StopMove();
+        FaceTarget();
+        Attack();
+        nextAttackTime = Time.time + Random.Range(cooldownMin, cooldownMax);
+    }
+
+    private void FaceTarget()
+    {
+        Vector3 direction = player.position - transform.position;
+        direction.y = 0f;
+        if (direction.sqrMagnitude > 0.0001f)
+            transform.rotation = Quaternion.LookRotation(direction);
+    }
+
+    private void FindClosestTreasure()
+    {
+        float closestSqr = Mathf.Infinity;
         closestTreasure = null;
+        bool ignoring = Time.time < ignoreTreasureUntil;
 
         foreach (Transform treasure in GameManager.Instance.SpawnedTreasures)
         {
-            float distance = Vector3.Distance(transform.position, treasure.position);
-            if (distance < closestDistance)
+            if (treasure == null || (ignoring && treasure == ignoredTreasure))
+                continue;
+
+            float sqr = FlatSqrDistance(treasure.position);
+            if (sqr < closestSqr)
             {
-                closestDistance = distance;
+                closestSqr = sqr;
                 closestTreasure = treasure;
             }
         }
     }
 
-    Vector2 GetDirectionTo(Vector3 targetPosition)
+    private float FlatSqrDistance(Vector3 position)
+    {
+        Vector3 delta = position - transform.position;
+        delta.y = 0f;
+        return delta.sqrMagnitude;
+    }
+
+    private Vector2 GetDirectionTo(Vector3 targetPosition)
     {
         Vector3 direction = targetPosition - transform.position;
         return new Vector2(direction.x, direction.z).normalized;
     }
 
-    IEnumerator Dodge()
+    private IEnumerator Dodge()
     {
         isDodging = true;
-        // Déplacement latéral ou reculer rapidement
-        Vector2 directionToPlayer = GetDirectionTo(player.position);
-        Vector2 dodgeDirection = new Vector2(-directionToPlayer.y, directionToPlayer.x) * (Random.value > 0.5f ? 1 : -1); // Gauche ou droite
+        arrowAlertUntil = 0f;
 
-        float dodgeTime = .5f;
+        // Déplacement latéral, du côté où il y a du sol
+        Vector2 toPlayer = GetDirectionTo(player.position);
+        Vector2 side = new Vector2(-toPlayer.y, toPlayer.x) * (Random.value > 0.5f ? 1f : -1f);
+        if (!IsDirectionSafe(side))
+            side = -side;
+        bool canDodge = IsDirectionSafe(side);
+
         float timer = 0f;
-
-        while (timer < dodgeTime)
+        while (timer < 0.5f)
         {
-            InitMove(dodgeDirection * 0.75f);
+            if (canDodge)
+                InitMove(side * 0.75f);
             timer += Time.deltaTime;
             yield return null;
         }
 
         isDodging = false;
-        PlayerIsShootingBow = false; // Réinitialiser l'état de tir du joueur
     }
 
-    void Escape()
-    {
-        if (escapeDirection == Vector2.zero)
-            escapeDirection = -GetDirectionTo(player.position);
+    private void Escape() => MoveSafe(-GetDirectionTo(player.position));
 
-        Vector2 targetPosition = new Vector2(transform.position.x - 3.5f, transform.position.z) + 8 * escapeDirection;
-        if (77 * Mathf.Pow(targetPosition.x, 2) + 81 * Mathf.Pow(targetPosition.y, 2) >= 6237)
-            escapeDirection = (Quaternion.Euler(0, 90f, 0) * escapeDirection).normalized;
-        InitMove(escapeDirection);
+    // ------------------------------------------------------------------ Terrain
+
+    /// <summary>Avance vers "desired" si le sol est sûr, sinon vers la direction sûre la plus proche, sinon s'arrête.</summary>
+    private void MoveSafe(Vector2 desired)
+    {
+        float magnitude = Mathf.Min(1f, desired.magnitude);
+        if (magnitude < 0.01f)
+        {
+            StopMove();
+            return;
+        }
+
+        Vector2 direction = desired.normalized;
+        if (!IsDirectionSafe(direction))
+            direction = FindSafeDirection(direction);
+
+        if (direction == Vector2.zero)
+        {
+            StopMove();
+            return;
+        }
+        InitMove(direction * magnitude);
     }
 
-    bool CheckForJump()
+    private Vector2 FindSafeDirection(Vector2 preferred)
     {
-        if (!controller.isGrounded || Time.time - lastJumpTime < jumpCooldown) return false;
-        // Créer un rayon vers l'avant pour détecter un obstacle
-        Ray ray = new(transform.position + Vector3.up * 0.35f, transform.forward);
+        foreach (float angle in ProbeAngles)
+        {
+            Vector2 candidate = Rotate(preferred, angle);
+            if (IsDirectionSafe(candidate))
+                return candidate;
+        }
+        return Vector2.zero;
+    }
 
-        // Si un obstacle est détecté dans un rayon de 1 unité
-        if (Physics.Raycast(ray, 1f))
-            if (Time.time - lastJumpTime > jumpCooldown) // Pour éviter de sauter en boucle
-            {
-                lastJumpTime = Time.time;
-                isJumping = true;
-                Jump();
-                return true;
-            }
+    /// <summary>Du sol existe-t-il tout le long de la direction, sans chute de plus de MaxDrop ? (triggers ignorés)</summary>
+    private bool IsDirectionSafe(Vector2 direction)
+    {
+        Vector3 flat = new(direction.x, 0f, direction.y);
+        for (float distance = ProbeStep; distance <= ProbeDistance + 0.01f; distance += ProbeStep)
+        {
+            Vector3 origin = transform.position + flat * distance + Vector3.up * 1.5f;
+            if (!Physics.Raycast(origin, Vector3.down, out RaycastHit hit, 1.5f + MaxDrop + 1f, ~0, QueryTriggerInteraction.Ignore))
+                return false;
+            if (hit.point.y < transform.position.y - MaxDrop)
+                return false;
+        }
+        return true;
+    }
+
+    private static Vector2 Rotate(Vector2 v, float degrees)
+    {
+        float rad = degrees * Mathf.Deg2Rad;
+        float cos = Mathf.Cos(rad), sin = Mathf.Sin(rad);
+        return new Vector2(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
+    }
+
+    // ------------------------------------------------------------------ Blocages et sauts
+
+    private bool IsStuck()
+    {
+        Vector3 flatInput = new(movementInput.x, 0f, movementInput.z);
+        if (flatInput.sqrMagnitude < 0.01f)
+        {
+            stuckSince = -1f;
+            return false;
+        }
+
+        Vector3 flatPosition = new(transform.position.x, 0f, transform.position.z);
+        if (stuckSince < 0f || (flatPosition - stuckPosition).sqrMagnitude > StuckMinMove * StuckMinMove)
+        {
+            stuckPosition = flatPosition;
+            stuckSince = Time.time;
+            return false;
+        }
+        return Time.time - stuckSince >= StuckDelay;
+    }
+
+    /// <summary>Bloquée : le trésor visé est ignoré un moment et l'IA contourne l'obstacle par le côté.</summary>
+    private void StartSidestep()
+    {
+        stuckSince = -1f;
+        if (closestTreasure != null)
+        {
+            ignoredTreasure = closestTreasure;
+            ignoreTreasureUntil = Time.time + 4f;
+        }
+
+        Vector2 heading = new Vector2(movementInput.x, movementInput.z).normalized;
+        forcedDirection = new Vector2(-heading.y, heading.x) * (Random.value > 0.5f ? 1f : -1f);
+        forcedUntil = Time.time + 0.7f;
+        MoveSafe(forcedDirection * 0.75f);
+    }
+
+    private bool CheckForJump()
+    {
+        if (!controller.isGrounded || Time.time - lastJumpTime < JumpCooldown)
+            return false;
+
+        Vector3 direction = new(movementInput.x, 0f, movementInput.z);
+        if (direction.sqrMagnitude < 0.01f)
+            return false;
+
+        // Obstacle devant, dans la direction réelle du déplacement. Les triggers (pièces, pièges, flèches) et les joueurs sont ignorés.
+        Ray ray = new(transform.position + Vector3.up * 0.35f, direction.normalized);
+        if (Physics.Raycast(ray, out RaycastHit hit, 1f, ~0, QueryTriggerInteraction.Ignore) && !hit.collider.CompareTag("Player"))
+        {
+            lastJumpTime = Time.time;
+            isJumping = true;
+            Jump();
+            return true;
+        }
         return false;
     }
 
