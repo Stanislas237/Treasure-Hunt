@@ -49,6 +49,7 @@ public class NPlayer : MonoBehaviour
 
     private static Transform TextDataParent;
     private Animator animator;
+    private Entity entity;
     private PlayerUI playerUI;
     private Player player;
     private TextMeshProUGUI NameText;
@@ -71,6 +72,7 @@ public class NPlayer : MonoBehaviour
         }
 
         TryGetComponent(out animator);
+        TryGetComponent(out entity);
         TryGetComponent(out playerUI);
         TryGetComponent(out player);
 
@@ -116,6 +118,8 @@ public class NPlayer : MonoBehaviour
         int animHash = AnimIds.ToHash(animId);
         if (animHash != -1 && animator != null)
             animator.Play(animHash);
+        if (animHash != -1 && entity != null)
+            entity.PlayRemoteActionSounds(animId); // les sons ne viennent plus des événements d'animation
     }
 
     public void CmdSetWeapon(string _) { }
