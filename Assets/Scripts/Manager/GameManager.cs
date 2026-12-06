@@ -1,5 +1,4 @@
 using TMPro;
-using Mirror;
 using UnityEngine;
 using System.Linq;
 using System.Collections;
@@ -22,7 +21,6 @@ public class GameManager : MonoBehaviour
 
     public static string PlayerName { get; private set; } = string.Empty;
 
-    public NetworkManager networkManager;
     public static GameManager Instance;
 
     protected virtual bool EndsLocally => true;      // à ajouter dans la classe
@@ -36,8 +34,6 @@ public class GameManager : MonoBehaviour
         }
 
         Instance = this;
-        if (networkManager == null)
-            networkManager = FindFirstObjectByType<NetworkManager>(FindObjectsInactive.Include);
 
         try { GameMaster.Instance.LaunchGame(); }
         catch { FindFirstObjectByType<GameMaster>().LaunchGame(); }
@@ -103,6 +99,9 @@ public class GameManager : MonoBehaviour
         CancelInvoke();
         EndGamePanel.parent.GetChild(0).gameObject.SetActive(false);
         GameMaster.PlayClip2D("End");
+
+        if (Players.Count == 0)
+            yield break;
 
         // Récupérer le joueur local et le plus haut score
         int maxPoints = Players.Max(e => e.BonusPoints);

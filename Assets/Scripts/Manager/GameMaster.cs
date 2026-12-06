@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
-using Mirror;
 
 public class GameMaster : MonoBehaviour
 {
@@ -102,15 +101,7 @@ public class GameMaster : MonoBehaviour
 
     private void SetSoloMode()
     {
-        foreach (var prefab in PrefabsToModify)
-        {
-            if (prefab.TryGetComponent(out NetworkIdentity ni))
-                ni.enabled = false;
-
-            if (prefab.TryGetComponent(out NetworkTransformUnreliable nt))
-                nt.enabled = false;
-        }
-        Debug.Log("Solo mode set, prefabs updated.");
+        Debug.Log("Solo mode set.");
     }
 
     public static void PlayClipAt(string clip, Vector3 position, float volume = 1f)

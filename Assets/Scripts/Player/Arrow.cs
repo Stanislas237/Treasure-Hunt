@@ -1,66 +1,42 @@
 using UnityEngine;
-using Mirror;
 
+/// <summary>
+/// Flèche du mode solo. En multijoueur, les flèches sont simulées par le serveur (voir ArrowVisual).
+/// </summary>
 public class Arrow : MonoBehaviour
 {
-    /// <summary>
-    /// Speed of the arrow when launched.
-    /// </summary>
-    private readonly float speed = 20f;
+    private const float Speed = 20f;
+    private const float Lifetime = 5f;
 
-    /// <summary>
-    /// Direction in which the arrow is launched.
-    /// </summary>
+    /// <summary>Point visé par la flèche.</summary>
     private Vector3 target;
 
-    /// <summary>
-    /// The GameObject that launched the arrow.
-    /// </summary>
+    /// <summary>L'entité qui a tiré la flèche.</summary>
     private Entity Launcher;
 
-    /// <summary>
-    /// Initializes the arrow with a specified direction.
-    /// </summary>
     public void Initialize(Vector3 pos, Entity launcher)
     {
         target = pos;
         Launcher = launcher;
         enabled = true;
-
-        if (launcher.nPlayer == null)
-            Destroy(gameObject, 5f); // Destroy the arrow after 5 seconds
-        else
-            Invoke(nameof(CustomDestroy), 5f);
+        Destroy(gameObject, Lifetime);
     }
 
-    private void CustomDestroy() => Launcher?.nPlayer?.CmdDestroyObject(gameObject, 0);
-
-    private void Update() => transform.position = Vector3.MoveTowards(transform.position, target, speed * Time.deltaTime); // Move the arrow
+    private void Update() => transform.position = Vector3.MoveTowards(transform.position, target, Speed * Time.deltaTime);
 
     private void OnTriggerEnter(Collider other)
     {
-        if (!enabled)
-            return;
+        if (!enabled || other.gameObject == Launcher.gameObject)
+            return; // Ignore le tireur
 
-        if (other.gameObject == Launcher.gameObject)
-                return; // Ignore collision with the launcher
         if (other.gameObject.CompareTag("Terrain"))
-        {
-            if (Launcher.nPlayer == null)
-                Destroy(gameObject); // Détruire la flèche lorsqu'elle touche le sol
-            else
-                CustomDestroy();
-        }
+            Destroy(gameObject);
         else if (other.gameObject.TryGetComponent(out Entity e))
         {
             int damages = Mathf.Min(5, e.BonusPoints);
-            e.TakeDamage(damages); // Infliger des dégâts au joueur
-            Launcher.AddPoints(damages); // Ajouter les points du joueur à soi-même
-
-            if (Launcher.nPlayer == null)
-                Destroy(gameObject); // Détruire la flèche après avoir touché le joueur
-            else
-                CustomDestroy();
+            e.TakeDamage(damages); // Infliger des dégâts à la cible
+            Launcher.AddPoints(damages); // Le tireur récupère les points
+            Destroy(gameObject);
         }
     }
 }
