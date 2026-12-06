@@ -158,7 +158,7 @@ public class Ennemy : Entity
     private void DecideSword(float sqrDistance)
     {
         if (sqrDistance > AttackRange * AttackRange)
-            MoveSafe(GetDirectionTo(player.position) * 0.75f);
+            MoveSafe(GetDirectionTo(player.position)); // vitesse pleine : à 75 % l'IA ne rattrapait pas un joueur qui recule
         else if (Time.time >= nextAttackTime)
             AttackPlayer(MeleeCooldownMin, MeleeCooldownMax);
         else
@@ -170,7 +170,7 @@ public class Ennemy : Entity
         if (sqrDistance < BowMinRange * BowMinRange)
             Escape(); // l'arc se joue à distance
         else if (sqrDistance > BowMaxRange * BowMaxRange)
-            MoveSafe(GetDirectionTo(player.position) * 0.75f);
+            MoveSafe(GetDirectionTo(player.position));
         else if (Time.time >= nextAttackTime)
             AttackPlayer(BowCooldownMin, BowCooldownMax);
         else

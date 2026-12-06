@@ -1,6 +1,6 @@
 using UnityEngine;
 
-#if UNITY_ANDROID
+#if UNITY_ANDROID || UNITY_IOS
 using System.Linq;
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.EnhancedTouch;
@@ -34,7 +34,9 @@ public class JoyStick : MonoBehaviour
     private void OnEnable()
     {
         EnhancedTouchSupport.Enable();
-        TouchSimulation.Enable();
+#if UNITY_EDITOR
+        TouchSimulation.Enable(); // test à la souris dans l'éditeur uniquement
+#endif
         Touch.onFingerDown += OnFingerDown;
         Touch.onFingerUp += OnFingerUp;
     }
@@ -43,6 +45,9 @@ public class JoyStick : MonoBehaviour
     {
         Touch.onFingerDown -= OnFingerDown;
         Touch.onFingerUp -= OnFingerUp;
+#if UNITY_EDITOR
+        TouchSimulation.Disable();
+#endif
         EnhancedTouchSupport.Disable();
     }
 

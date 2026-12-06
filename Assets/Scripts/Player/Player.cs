@@ -16,7 +16,35 @@ public class Player : Entity
     /// </summary>
     private PlayerInputActions inputActions;
 
+    private void OnEnable() => inputActions?.Player.Enable();
+
     private void OnDisable() => inputActions?.Player.Disable();
+
+    private void OnMovePerformed(InputAction.CallbackContext ctx) => InitMove(ctx.ReadValue<Vector2>());
+    private void OnMoveCanceled(InputAction.CallbackContext ctx) => StopMove();
+    private void OnJumpPerformed(InputAction.CallbackContext ctx) => Jump();
+    private void OnAttackPerformed(InputAction.CallbackContext ctx) => TryAttack();
+
+    private void OnInteractPerformed(InputAction.CallbackContext ctx)
+    {
+        if (trapQuantities["Mud"] > 0) ThrowTrap("Mud");
+        else ThrowTrap("Spike");
+    }
+
+    // Désabonnement et libération des actions (sinon les callbacks survivent à la scène)
+    private void OnDestroy()
+    {
+        if (inputActions == null)
+            return;
+
+        inputActions.Player.Move.performed -= OnMovePerformed;
+        inputActions.Player.Move.canceled -= OnMoveCanceled;
+        inputActions.Player.Jump.performed -= OnJumpPerformed;
+        inputActions.Player.Attack.performed -= OnAttackPerformed;
+        inputActions.Player.Interact.performed -= OnInteractPerformed;
+        inputActions.Dispose();
+        inputActions = null;
+    }
 #endif
 
     /// <summary>
@@ -48,17 +76,33 @@ public class Player : Entity
         inputActions = new();
         inputActions.Player.Enable();
 
-        inputActions.Player.Move.performed += ctx => InitMove(ctx.ReadValue<Vector2>());
-        inputActions.Player.Move.canceled += ctx => StopMove();
-        inputActions.Player.Jump.performed += ctx => Jump();
-        inputActions.Player.Attack.performed += ctx => Attack();
-        inputActions.Player.Interact.performed += ctx =>
-        {
-            if (trapQuantities["Mud"] > 0) ThrowTrap("Mud");
-            else ThrowTrap("Spike");
-        };
+        inputActions.Player.Move.performed += OnMovePerformed;
+        inputActions.Player.Move.canceled += OnMoveCanceled;
+        inputActions.Player.Jump.performed += OnJumpPerformed;
+        inputActions.Player.Attack.performed += OnAttackPerformed;
+        inputActions.Player.Interact.performed += OnInteractPerformed;
 #endif
         return true;
+    }
+
+#if UNITY_ANDROID || UNITY_IOS
+    private void OnDestroy()
+    {
+        if (joyStick != null)
+            joyStick.OnMove = null;
+    }
+#endif
+
+    /// <summary>
+    /// Attaque et fige le déplacement pendant l'action (pas de glissade). Si la direction est toujours maintenue,
+    /// le déplacement reprend à la fin de l'attaque. Utilisée par le clavier/manette et par le bouton mobile.
+    /// </summary>
+    public void TryAttack()
+    {
+        bool wasBusy = IsBusy;
+        Attack();
+        if (!wasBusy && IsBusy)
+            movementInput = Vector3.zero;
     }
 
     public override void EquipWeapon(string newWeapon)
