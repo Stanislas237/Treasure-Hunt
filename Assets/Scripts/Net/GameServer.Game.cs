@@ -15,18 +15,18 @@ namespace TreasureNet
     public partial class GameServer
     {
         // ---- Règles (valeurs reprises du mode solo) ----
-        public const int GameDurationSec = 181;
-        private const int FirstSpawnDelayMs = 3000;
-        private const int SpawnIntervalMs = 15000;
+        public const int GameDurationSec = GameRules.MatchDurationSec;
+        private const int FirstSpawnDelayMs = (int)(GameRules.FirstSpawnDelaySec * 1000f);
+        private const int SpawnIntervalMs = (int)(GameRules.SpawnIntervalSec * 1000f);
         private const int TimeSyncIntervalMs = 5000;
         private const int LoadTimeoutMs = 15000;     // on n'attend pas indéfiniment un joueur lent
-        private const int CoinPoints = 10;
-        private const int TreasurePoints = 40;
-        private const int FallPenalty = 5;
+        private const int CoinPoints = GameRules.CoinPoints;
+        private const int TreasurePoints = GameRules.TreasurePoints;
+        private const int FallPenalty = GameRules.FallPenalty;
         private const float PickupRange = 3f;        // distance max joueur-objet (mètres), avec marge de latence
-        private const float ArenaCenterX = 3.7f;
-        private const float ArenaRadiusX = 9f;
-        private const float ArenaRadiusZ = 8.8f;
+        private const float ArenaCenterX = GameRules.ArenaCenterX;
+        private const float ArenaRadiusX = GameRules.ArenaRadiusX;
+        private const float ArenaRadiusZ = GameRules.ArenaRadiusZ;
 
         private class PlayerGameState
         {
@@ -178,7 +178,7 @@ namespace TreasureNet
             var item = new WorldItem
             {
                 Id = nextItemId++,
-                Kind = rand.Next(10) > 7 ? ItemKind.Treasure : ItemKind.Coin, // 20 % de trésors
+                Kind = GameRules.IsTreasureRoll(rand.Next(10)) ? ItemKind.Treasure : ItemKind.Coin, // 20 % de trésors
                 X = ArenaCenterX + (float)(radius * ArenaRadiusX * Math.Cos(angle)),
                 Z = (float)(radius * ArenaRadiusZ * Math.Sin(angle)),
             };
@@ -233,12 +233,13 @@ namespace TreasureNet
 
         private void GiveTreasureBonus(PlayerGameState s)
         {
-            double r = rand.NextDouble();
-            if (r < 0.10) return;                          // rien
-            else if (r < 0.45) s.Weapon = WeaponId.Sword;  // 35 %
-            else if (r < 0.80) s.Weapon = WeaponId.Bow;    // 35 %
-            else if (r < 0.90) s.Spike++;                  // 10 %
-            else s.Mud++;                                  // 10 %
+            switch (GameRules.RollChest(rand.NextDouble()))
+            {
+                case ChestReward.Sword: s.Weapon = WeaponId.Sword; break;
+                case ChestReward.Bow: s.Weapon = WeaponId.Bow; break;
+                case ChestReward.Spike: s.Spike++; break;
+                case ChestReward.Mud: s.Mud++; break;
+            }
         }
 
         // ------------------------------------------------------------ Diffusion

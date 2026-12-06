@@ -5,8 +5,6 @@ using UnityEngine;
 /// </summary>
 public class Arrow : MonoBehaviour
 {
-    private const float Speed = 20f;
-    private const float Lifetime = 5f;
 
     /// <summary>Point visé par la flèche.</summary>
     private Vector3 target;
@@ -19,10 +17,10 @@ public class Arrow : MonoBehaviour
         target = pos;
         Launcher = launcher;
         enabled = true;
-        Destroy(gameObject, Lifetime);
+        Destroy(gameObject, GameRules.ArrowLifetimeSec);
     }
 
-    private void Update() => transform.position = Vector3.MoveTowards(transform.position, target, Speed * Time.deltaTime);
+    private void Update() => transform.position = Vector3.MoveTowards(transform.position, target, GameRules.ArrowSpeed * Time.deltaTime);
 
     private void OnTriggerEnter(Collider other)
     {
@@ -33,7 +31,7 @@ public class Arrow : MonoBehaviour
             Destroy(gameObject);
         else if (other.gameObject.TryGetComponent(out Entity e))
         {
-            int damages = Mathf.Min(5, e.BonusPoints);
+            int damages = Mathf.Min(GameRules.HitDamage, e.BonusPoints);
             e.TakeDamage(damages); // Infliger des dégâts à la cible
             Launcher.AddPoints(damages); // Le tireur récupère les points
             Destroy(gameObject);

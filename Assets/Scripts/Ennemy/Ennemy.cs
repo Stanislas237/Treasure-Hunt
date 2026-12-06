@@ -9,7 +9,8 @@ using System.Collections;
 public class Ennemy : Entity
 {
     // Distances en mètres (comparées au carré, voir FlatSqrDistance)
-    private const float AttackRange = 2f;
+    private const float AttackRange = GameRules.SwordRange;   // portée de l'épée
+    private const float PunchReach = GameRules.PunchRange + 0.3f; // + rayon de la cible : le poing touche à ~1 m
     private const float EscapeRange = 4.5f;
     private const float BowMinRange = 3f;
     private const float BowMaxRange = 10f;
@@ -141,7 +142,7 @@ public class Ennemy : Entity
 
     private void DecideUnarmed(float sqrDistance)
     {
-        if (sqrDistance <= AttackRange * AttackRange)
+        if (sqrDistance <= PunchReach * PunchReach)
         {
             if (Time.time >= nextAttackTime)
                 AttackPlayer(PunchCooldownMin, PunchCooldownMax);

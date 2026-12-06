@@ -7,18 +7,14 @@ public class Treasure : SpawnableBonus
         if (e is Player p && e.enabled)
             GameMaster.PlayClip2D("Treasure");
             
-        e.AddPoints(40); // Add points to the entity
+        e.AddPoints(GameRules.TreasurePoints); // Add points to the entity
 
-        var r = Random.Range(0f, 1f);
-        if (r < 0.1f)
-            return;
-        else if (r < 0.45f)
-            e.EquipWeapon("Sword"); // Equip a sword
-        else if (r < 0.8f)
-            e.EquipWeapon("Bow"); // Equip a bow
-        else if (r < 0.9f)
-            e.AddTrap("Spike"); // Add a spike trap
-        else
-            e.AddTrap("Mud"); // Add a mud trap
+        switch (GameRules.RollChest(Random.Range(0f, 1f)))
+        {
+            case ChestReward.Sword: e.EquipWeapon("Sword"); break;
+            case ChestReward.Bow: e.EquipWeapon("Bow"); break;
+            case ChestReward.Spike: e.AddTrap("Spike"); break;
+            case ChestReward.Mud: e.AddTrap("Mud"); break;
+        }
     }
 }

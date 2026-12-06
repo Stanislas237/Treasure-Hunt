@@ -9,7 +9,7 @@ using UnityEngine;
 public class BotClient
 {
     private const float Speed = 3f;                    // inférieur à la vitesse max autorisée (4 m/s)
-    private const float ArenaCenterX = 3.7f, ArenaRadius = 8f;
+    private const float ArenaRadius = 8f;
 
     public readonly GameClient Client = new();
 
@@ -18,8 +18,8 @@ public class BotClient
 
     public BotClient(int number, string host, int port)
     {
-        x = ArenaCenterX + Random.Range(-5f, 5f);
-        z = Random.Range(-5f, 5f);
+        x = GameRules.ArenaCenterX + Random.Range(-5f, 5f);
+        z = GameRules.ArenaCenterZ + Random.Range(-5f, 5f);
         PickDirection();
         Client.Connect(host, port, "Bot" + number);
     }
@@ -49,7 +49,7 @@ public class BotClient
         if (Time.time >= nextTurnTime) PickDirection();
         x += dirX * Speed * dt;
         z += dirZ * Speed * dt;
-        float dx = x - ArenaCenterX;
+        float dx = x - GameRules.ArenaCenterX;
         if (dx * dx + z * z > ArenaRadius * ArenaRadius)
         {
             dirX = -dx; dirZ = -z;

@@ -136,7 +136,7 @@ public class NetworkingManager : GameManager
         }
         // Repli : cercle de 3 m autour du centre de l'arène (3.7, 0), un joueur tous les 90 degrés
         float angle = index * Mathf.PI / 2f;
-        pos = new Vector3(3.7f + 3f * Mathf.Cos(angle), 2f, 3f * Mathf.Sin(angle));
+        pos = new Vector3(GameRules.ArenaCenterX + 3f * Mathf.Cos(angle), 2f, 3f * Mathf.Sin(angle));
         rot = Quaternion.identity;
     }
 

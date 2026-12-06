@@ -8,6 +8,6 @@ public class Coin : SpawnableBonus
         if (e is Player p && e.enabled)
             GameMaster.PlayClip2D("Coin");
 
-        e.AddPoints(10); // Add points to the entity
+        e.AddPoints(GameRules.CoinPoints); // Add points to the entity
     }
 }

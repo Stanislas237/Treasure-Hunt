@@ -15,22 +15,22 @@ namespace TreasureNet
     public partial class GameServer
     {
         // Valeurs reprises du mode solo (Entity.FindTargetsInView / FindTargetInView / Arrow)
-        private const float SwordRange = 2.5f;          // 2 m de rayon + épaisseur du joueur
-        private const float SwordMinCos = 0.6428f;      // cos(50°) : demi-angle de 100°
-        private const float PunchRange = 2.5f;
-        private const float PunchMinCos = 0.9063f;      // cos(25°) : demi-angle de 50°
-        private const float BowRange = 10.5f;
-        private const float BowMinCos = 0.9063f;
+        private const float SwordRange = GameRules.SwordRange + GameRules.ServerRangeMargin;          // 2 m de rayon + épaisseur du joueur
+        private const float SwordMinCos = GameRules.SwordMinCos;      // cos(50°) : demi-angle de 100°
+        private const float PunchRange = GameRules.PunchRange + GameRules.ServerRangeMargin;
+        private const float PunchMinCos = GameRules.PunchMinCos;      // cos(25°) : demi-angle de 50°
+        private const float BowRange = GameRules.BowRange + GameRules.ServerRangeMargin;
+        private const float BowMinCos = GameRules.BowMinCos;
         private const float MaxVerticalGap = 1.5f;      // on ne frappe pas quelqu'un à l'étage au-dessus
-        private const int MeleeCooldownMs = 400;
-        private const int BowCooldownMs = 600;
-        private const int HitDamage = 5;
+        private const int MeleeCooldownMs = GameRules.MeleeCooldownMs;
+        private const int BowCooldownMs = GameRules.BowCooldownMs;
+        private const int HitDamage = GameRules.HitDamage;
 
-        private const float ArrowSpeed = 20f;
-        private const int ArrowLifetimeMs = 5000;
+        private const float ArrowSpeed = GameRules.ArrowSpeed;
+        private const int ArrowLifetimeMs = (int)(GameRules.ArrowLifetimeSec * 1000f);
         private const float ArrowHitRadius = 0.7f;      // rayon du joueur + de la flèche
         private const float PlayerHeight = 1.8f;
-        private const float TrapDistanceBehind = 1.5f;  // le piège est posé derrière le joueur
+        private const float TrapDistanceBehind = GameRules.TrapDistanceBehind;  // le piège est posé derrière le joueur
 
         private class ServerArrow
         {

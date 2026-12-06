@@ -7,13 +7,12 @@ using System.Collections.Generic;
 public class GameManager : MonoBehaviour
 {
     private static readonly WaitForSeconds _waitForSeconds0_5 = new(0.5f);
-    private const int SpawnInterval = 15;
     [SerializeField]
     private TextMeshProUGUI timerText;
     [SerializeField]
     private Transform EndGamePanel;
 
-    public float timeLeft = 181;
+    public float timeLeft = GameRules.MatchDurationSec;
     public static GameObject CoinPrefab;
     public static GameObject TreasurePrefab;
     public List<Transform> SpawnedTreasures { get; private set; } = new();
@@ -43,7 +42,7 @@ public class GameManager : MonoBehaviour
         return true;
     }
 
-    private void Start() => InvokeRepeating(nameof(InstantiateCoin), 3, SpawnInterval);
+    private void Start() => InvokeRepeating(nameof(InstantiateCoin), GameRules.FirstSpawnDelaySec, GameRules.SpawnIntervalSec);
 
     private void Update()
     {
@@ -59,18 +58,18 @@ public class GameManager : MonoBehaviour
 
     protected virtual void InstantiateCoin()
     {
-        var prefab = Random.Range(0, 10) > 7 ? TreasurePrefab : CoinPrefab;
+        var prefab = GameRules.IsTreasureRoll(Random.Range(0, 10)) ? TreasurePrefab : CoinPrefab;
         // Instantiate a coin or treasure at a random point in the oval area
         SpawnedTreasures.Add(Instantiate(prefab, GenerateRandomPointInOval(), prefab.transform.rotation).transform);
     }
 
-    protected Vector3 GenerateRandomPointInOval(float radiusX = 9, float radiusY = 8.8f)
+    protected Vector3 GenerateRandomPointInOval(float radiusX = GameRules.ArenaRadiusX, float radiusY = GameRules.ArenaRadiusZ)
     {
         float angle = Random.Range(0f, Mathf.PI * 2); // Angle aléatoire entre 0° et 360°
         float r = Mathf.Sqrt(Random.Range(0f, 1f));   // Distance aléatoire (distribution uniforme)
 
         // Calcul des coordonnées
-        Vector2 center = new(3.7f, 0); // Centre de l'ovale
+        Vector2 center = new(GameRules.ArenaCenterX, GameRules.ArenaCenterZ); // Centre de l'ovale
         // Utilisation des rayons pour obtenir les coordonnées x et z
         float x = center.x + r * radiusX * Mathf.Cos(angle);
         float z = center.y + r * radiusY * Mathf.Sin(angle);

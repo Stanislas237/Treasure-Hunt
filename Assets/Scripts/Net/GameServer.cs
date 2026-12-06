@@ -51,7 +51,7 @@ namespace TreasureNet
         // ---- Règles de validation des positions (J3) ----
         // Le joueur déplace son personnage lui-même (option hybride), mais le serveur vérifie
         // que ce qu'il annonce est physiquement possible.
-        private const float MaxHorizontalSpeed = 4f;   // vitesse max du jeu (Entity.speed)
+        private const float MaxHorizontalSpeed = GameRules.MoveSpeed;   // vitesse max du jeu (Entity.speed)
         private const float SpeedTolerance = 1.5f;     // marge : diagonales, rafales de paquets
         private const float PositionSlack = 1.0f;      // marge fixe en mètres
         private const float MaxElapsedSec = 3f;        // on ne "pardonne" pas plus de 3 s de silence
