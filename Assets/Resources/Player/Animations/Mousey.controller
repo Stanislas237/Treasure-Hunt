@@ -104,32 +104,6 @@ AnimatorState:
   m_MirrorParameter: 
   m_CycleOffsetParameter: 
   m_TimeParameter: 
---- !u!1102 &-4006641612285807696
-AnimatorState:
-  serializedVersion: 6
-  m_ObjectHideFlags: 1
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_Name: Die
-  m_Speed: 1
-  m_CycleOffset: 0
-  m_Transitions: []
-  m_StateMachineBehaviours: []
-  m_Position: {x: 50, y: 50, z: 0}
-  m_IKOnFeet: 0
-  m_WriteDefaultValues: 1
-  m_Mirror: 0
-  m_SpeedParameterActive: 0
-  m_MirrorParameterActive: 0
-  m_CycleOffsetParameterActive: 0
-  m_TimeParameterActive: 0
-  m_Motion: {fileID: 7400000, guid: a4303d2cc1654cd47a401f3fc9de6e5f, type: 2}
-  m_Tag: 
-  m_SpeedParameter: 
-  m_MirrorParameter: 
-  m_CycleOffsetParameter: 
-  m_TimeParameter: 
 --- !u!1102 &-3896418997839103498
 AnimatorState:
   serializedVersion: 6
@@ -184,11 +158,8 @@ AnimatorStateMachine:
     m_State: {fileID: -4849997740724528926}
     m_Position: {x: 90, y: 250, z: 0}
   - serializedVersion: 1
-    m_State: {fileID: -4006641612285807696}
-    m_Position: {x: 125, y: 315, z: 0}
-  - serializedVersion: 1
     m_State: {fileID: 9055668997641683399}
-    m_Position: {x: 160, y: 380, z: 0}
+    m_Position: {x: 110, y: 320, z: 0}
   - serializedVersion: 1
     m_State: {fileID: -3896418997839103498}
     m_Position: {x: 195, y: 445, z: 0}

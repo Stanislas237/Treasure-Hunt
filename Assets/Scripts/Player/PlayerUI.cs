@@ -106,7 +106,7 @@ public class PlayerUI : MonoBehaviour
             var obj = p.Find(MobileButtonsName);
             if (obj != null)
             {
-                obj.GetChild(0).GetComponent<Button>().onClick.AddListener(() => player.TryAttack());
+                obj.GetChild(0).GetComponent<Button>().onClick.AddListener(() => player.Attack());
                 obj.GetChild(1).GetComponent<Button>().onClick.AddListener(() => player.Jump());
             }
         }

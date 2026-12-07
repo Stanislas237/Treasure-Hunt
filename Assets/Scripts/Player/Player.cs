@@ -23,7 +23,7 @@ public class Player : Entity
     private void OnMovePerformed(InputAction.CallbackContext ctx) => InitMove(ctx.ReadValue<Vector2>());
     private void OnMoveCanceled(InputAction.CallbackContext ctx) => StopMove();
     private void OnJumpPerformed(InputAction.CallbackContext ctx) => Jump();
-    private void OnAttackPerformed(InputAction.CallbackContext ctx) => TryAttack();
+    private void OnAttackPerformed(InputAction.CallbackContext ctx) => Attack();
 
     private void OnInteractPerformed(InputAction.CallbackContext ctx)
     {
@@ -92,18 +92,6 @@ public class Player : Entity
             joyStick.OnMove = null;
     }
 #endif
-
-    /// <summary>
-    /// Attaque et fige le déplacement pendant l'action (pas de glissade). Si la direction est toujours maintenue,
-    /// le déplacement reprend à la fin de l'attaque. Utilisée par le clavier/manette et par le bouton mobile.
-    /// </summary>
-    public void TryAttack()
-    {
-        bool wasBusy = IsBusy;
-        Attack();
-        if (!wasBusy && IsBusy)
-            movementInput = Vector3.zero;
-    }
 
     public override void EquipWeapon(string newWeapon)
     {

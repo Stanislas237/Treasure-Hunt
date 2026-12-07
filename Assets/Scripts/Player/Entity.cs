@@ -108,14 +108,8 @@ public abstract class Entity : MonoBehaviour
     private const float WalkSpeedFactor = 1f;   // vitesse avec l'arc
     private bool CanActOnGround => Time.time - lastGroundedTime <= GroundGraceTime;
 
-    /// <summary>Vrai pendant une attaque, un coup reçu ou la boue : les nouvelles entrées de déplacement sont différées.</summary>
+    /// <summary>Vrai pendant une attaque, un coup reçu ou la boue (lecture seule, utilisé par l'IA).</summary>
     protected bool IsBusy => states["Attack"] || states["Hit"] || states["Mud"];
-
-    private Vector2 desiredInput;      // dernière direction demandée (même ignorée pendant IsBusy) : reprise à la fin de l'action
-    private int currentAnimHash;
-    private Coroutine resetRoutine;
-    private Coroutine actionRoutine;
-    private Coroutine hitSoundRoutine;
 
     protected virtual bool Start()
     {
@@ -149,52 +143,18 @@ public abstract class Entity : MonoBehaviour
 
     private void PlayAnimation(int hash)
     {
-        // Les animations en boucle ne sont pas relancées si elles jouent déjà : évite les redémarrages
-        // et l'envoi réseau inutile à chaque InitMove (le joystick l'appelle à chaque frame).
-        bool looping = hash == AnimIds.hashes[0] || hash == AnimIds.hashes[1] || hash == AnimIds.hashes[2];
-        if (looping && hash == currentAnimHash)
-            return;
-
-        currentAnimHash = hash;
         animator?.Play(hash);
         nPlayer?.CmdSetAnim(hash);
     }
 
-    /// <summary>Une seule coroutine de fin d'action à la fois : une ancienne ne peut plus couper une action plus récente.</summary>
-    private void RestartReset(float seconds)
+    protected IEnumerator ResetAnimator()
     {
-        if (resetRoutine != null)
-            StopCoroutine(resetRoutine);
-        resetRoutine = StartCoroutine(ResetAnimator(seconds));
-    }
-
-    /// <summary>Interrompt l'attaque en cours (dégâts, tir et son à venir) et sa fin programmée.</summary>
-    private void CancelAction()
-    {
-        if (actionRoutine != null)
-        {
-            StopCoroutine(actionRoutine);
-            actionRoutine = null;
-        }
-        if (resetRoutine != null)
-        {
-            StopCoroutine(resetRoutine);
-            resetRoutine = null;
-        }
-    }
-
-    protected IEnumerator ResetAnimator(float seconds)
-    {
-        yield return new WaitForSeconds(seconds);
+        yield return null;
+        yield return new WaitForSeconds(animator.GetCurrentAnimatorStateInfo(0).length);
 
         animator.speed = 1;
         states["Attack"] = false;
         states["Hit"] = false;
-        if (desiredInput != Vector2.zero && !states["Mud"])
-        {
-            ApplyMove(desiredInput); // la direction est toujours demandée : on reprend le déplacement
-            yield break;
-        }
         if (states["Run"])
             PlayAnimation(AnimIds.hashes[1]);
         else if (states["Walk"])
@@ -207,7 +167,6 @@ public abstract class Entity : MonoBehaviour
     {
         controller.enabled = false; // Désactiver le CharacterController pour éviter les problèmes de collision            
         transform.position = new Vector3(GameRules.ArenaCenterX, GameRules.RespawnHeight, GameRules.ArenaCenterZ); // Réinitialiser la position du joueur
-        verticalVelocity = 0f; // sinon la vitesse de chute accumulée est conservée après la réapparition
         AddPoints(-GameRules.FallPenalty); // Pénalité de points pour la mort
         controller.enabled = true; // Réactiver le CharacterController
     }
@@ -316,9 +275,9 @@ public abstract class Entity : MonoBehaviour
         }
     }
 
-    private void ReleaseArrow()
+    public void LaunchArrow()
     {
-        if (weapon != Weapon.Bow || (nPlayer && !nPlayer.IsLocalPlayer))
+        if (weapon != Weapon.Bow || (nPlayer && !nPlayer.IsLocalPlayer))   // garde ajoutée
             return;
 
         var t = FindTargetInView();
@@ -327,7 +286,7 @@ public abstract class Entity : MonoBehaviour
         FireArrow(t, 0.5f); // Tirer une flèche
     }
 
-    private void StrikeSword()
+    public void SwordAttack()
     {
         if (weapon != Weapon.Sword || (nPlayer && !nPlayer.IsLocalPlayer))
             return;
@@ -346,7 +305,7 @@ public abstract class Entity : MonoBehaviour
             }
     }
 
-    private void StrikePunch()
+    public void Punch()
     {
         if (weapon != Weapon.None || (nPlayer && !nPlayer.IsLocalPlayer))
             return;
@@ -356,88 +315,26 @@ public abstract class Entity : MonoBehaviour
             return; 
         }
 
-        Transform target = FindTargetInView(GameRules.PunchAngle, GameRules.PunchRange);
-        if (target != null && target.TryGetComponent(out Entity e)) // Vérifier si la cible est un joueur
-            e.TakeDamage(0);
+        try
+        {
+            if (FindTargetInView(GameRules.PunchAngle, GameRules.PunchRange).TryGetComponent(out Entity e)) // Vérifier si la cible est un joueur
+                e.TakeDamage(0);
+        }
+        catch { }
     }
 
-    private void PlayActionSound(string name)
+    public void PlaySound(string name)
     {
         if (nPlayer == null || nPlayer.IsLocalPlayer) GameMaster.PlayClip2D(name);
         else GameMaster.PlayClipAt(name, transform.position);
     }
 
-    private IEnumerator PlaySoundAfter(float delay, string soundName)
-    {
-        yield return new WaitForSeconds(delay);
-        PlayActionSound(soundName);
-    }
-
-    // Récepteurs des anciens événements d'animation (LaunchArrow, SwordAttack, Punch, PlaySound).
-    // Conservés vides : les clips Hit/Punch/Shot/Slash les appellent encore. Le gameplay et les sons
-    // sont désormais dans ActionTimeline ; ces événements peuvent être supprimés des clips sans autre changement.
-    public void LaunchArrow() { }
-    public void SwordAttack() { }
-    public void Punch() { }
-    public void PlaySound(string name) { }
-
-    /// <summary>Effets d'une attaque (son puis dégâts ou tir) aux instants définis dans GameRules, indépendamment de l'animation.</summary>
-    private IEnumerator ActionTimeline(Weapon attackWeapon)
-    {
-        float soundAt = 0f, impactAt;
-        string sound = null;
-        System.Action impact;
-        switch (attackWeapon)
-        {
-            case Weapon.Sword:
-                soundAt = GameRules.SlashSoundAt;
-                sound = "Sword";
-                impactAt = GameRules.SlashImpactAt;
-                impact = StrikeSword;
-                break;
-            case Weapon.Bow:
-                soundAt = impactAt = GameRules.ShotReleaseAt;
-                sound = "Bow";
-                impact = ReleaseArrow;
-                break;
-            default:
-                impactAt = GameRules.PunchImpactAt;
-                impact = StrikePunch;
-                break;
-        }
-
-        if (sound != null)
-        {
-            yield return new WaitForSeconds(soundAt);
-            PlayActionSound(sound);
-        }
-        yield return new WaitForSeconds(Mathf.Max(0f, impactAt - soundAt));
-        impact();
-        actionRoutine = null;
-    }
-
-    /// <summary>Joueurs distants : mêmes sons que pour le joueur local, déclenchés par le changement d'animation reçu (indices de AnimIds).</summary>
-    public void PlayRemoteActionSounds(int animId)
-    {
-        switch (animId)
-        {
-            case 3: StartCoroutine(PlaySoundAfter(GameRules.HitSoundAt, "Hit")); break;        // Hit
-            case 5: StartCoroutine(PlaySoundAfter(GameRules.SlashSoundAt, "Sword")); break;    // Slash
-            case 6: StartCoroutine(PlaySoundAfter(GameRules.ShotReleaseAt, "Bow")); break;     // Shot
-        }
-    }
-
     public void TakeDamage(int damage)
     {
         AddPoints(-damage); // Soustraire les points en fonction des dégâts subis
-        CancelAction(); // un coup reçu interrompt l'attaque en cours : ni dégâts, ni tir, ni son
         states["Hit"] = true;
-        animator.speed = 1; // un coup reçu pendant un saut ne doit pas jouer l'animation à vitesse x4
         PlayAnimation(AnimIds.hashes[3]);
-        RestartReset(GameRules.HitDuration);
-        if (hitSoundRoutine != null)
-            StopCoroutine(hitSoundRoutine);
-        hitSoundRoutine = StartCoroutine(PlaySoundAfter(GameRules.HitSoundAt, "Hit"));
+        StartCoroutine(ResetAnimator());
     }
 
     public virtual void AddPoints(int points)
@@ -474,7 +371,10 @@ public abstract class Entity : MonoBehaviour
                 trapQuantities[trapType]--;
                 GameMaster.PlayClip2D(trapType);
 
-                Instantiate(trapPrefab, transform.position - transform.forward * GameRules.TrapDistanceBehind + Vector3.up * 0.1f, Quaternion.identity);
+                if (nPlayer == null)
+                    Instantiate(trapPrefab, transform.position - transform.forward * GameRules.TrapDistanceBehind + Vector3.up * 0.1f, Quaternion.identity);
+                else
+                    nPlayer.CmdSpawnObject(trapType);
             }
         }
     }
@@ -493,15 +393,12 @@ public abstract class Entity : MonoBehaviour
         {
             foreach (var state in states.Keys.ToList())
                 states[state] = false; // Réinitialiser tous les états
-            CancelAction(); // la boue interrompt l'attaque en cours
             states["Mud"] = true; // Activer l'état de boue
             animator.speed = 1; // Réinitialiser la vitesse de l'animation
             PlayAnimation(AnimIds.hashes[0]);
             yield return _waitForSeconds3; // Attendre 3 secondes pour simuler l'effet de la boue
             states["Mud"] = false; // Désactiver l'état de boue
             movementInput = Vector3.zero; // Arrêter le mouvement du joueur
-            if (desiredInput != Vector2.zero)
-                ApplyMove(desiredInput); // la direction est toujours demandée
 
             TrapAnimation(); // Démarrer l'animation de disparition du piège
         }
@@ -532,34 +429,22 @@ public abstract class Entity : MonoBehaviour
 
     protected void InitMove(Vector2 input)
     {
-        desiredInput = input;
-        if (IsBusy)
+        if (states["Attack"] || states["Hit"] || states["Mud"])
             return;
 
-        ApplyMove(input);
-    }
-
-    private void ApplyMove(Vector2 input)
-    {
-        bool bow = weapon == Weapon.Bow;
         movementInput = new(input.x, 0, input.y);
-        states["Walk"] = bow;
-        states["Run"] = !bow; // exclusifs : changer d'arme en courant ne laisse plus les deux à vrai
-        PlayAnimation(AnimIds.hashes[bow ? 2 : 1]);
+        states[weapon == Weapon.Bow ? "Walk" : "Run"] = true;
+        PlayAnimation(AnimIds.hashes[weapon == Weapon.Bow ? 2 : 1]);
         animator.speed = 1;
     }
 
     protected void StopMove()
     {
-        desiredInput = Vector2.zero;
         if (states["Mud"])
             return;
 
         movementInput = Vector3.zero;
         states["Walk"] = states["Run"] = false;
-        if (IsBusy)
-            return; // attaque ou coup reçu en cours : l'animation (et ses effets) va au bout, ResetAnimator rejouera Idle
-
         PlayAnimation(AnimIds.hashes[0]);
         animator.speed = 1;
     }
@@ -573,7 +458,8 @@ public abstract class Entity : MonoBehaviour
         animator.speed = 2f / jumpForce;
         verticalVelocity = Mathf.Sqrt(jumpForce * 2f * gravity) * speed;
         lastGroundedTime = -10f; // pas de double saut pendant le délai de grâce
-        RestartReset(GameRules.JumpDuration);
+        movementInput.y = Mathf.Sqrt(jumpForce * 2f * gravity);
+        StartCoroutine(ResetAnimator());
     }
 
     public void Attack()
@@ -590,16 +476,7 @@ public abstract class Entity : MonoBehaviour
         PlayAnimation(AnimIds.hashes[attackAnimationId]);
         animator.speed = 1;
         states["Attack"] = true;
-
-        CancelAction();
-        float duration = weapon switch
-        {
-            Weapon.Sword => GameRules.SlashDuration,
-            Weapon.Bow => GameRules.ShotDuration,
-            _ => GameRules.PunchDuration
-        };
-        RestartReset(duration);
-        actionRoutine = StartCoroutine(ActionTimeline(weapon));
+        StartCoroutine(ResetAnimator());
     }
 
     public abstract string GetName();

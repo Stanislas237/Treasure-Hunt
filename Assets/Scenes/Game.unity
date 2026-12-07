@@ -4391,6 +4391,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: a9e6adf20ded8d24ebc1b134e2c9382d, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
+  joystickBase: {fileID: 1543989925}
 --- !u!1 &1319867024
 GameObject:
   m_ObjectHideFlags: 0
@@ -4508,7 +4509,6 @@ MonoBehaviour:
   timerText: {fileID: 1123054029}
   EndGamePanel: {fileID: 463683391}
   timeLeft: 181
-  networkManager: {fileID: 0}
 --- !u!114 &1344005510
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -4524,7 +4524,6 @@ MonoBehaviour:
   timerText: {fileID: 1123054029}
   EndGamePanel: {fileID: 463683391}
   timeLeft: 181
-  networkManager: {fileID: 0}
   playerPrefab: {fileID: 681843342317652952, guid: d975349a2dc51cd459b20bc4186b49f4, type: 3}
   spawnPoints:
   - {fileID: 1672787811}
@@ -5657,7 +5656,6 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   nPlayer: {fileID: 0}
-  PlayerIsShootingBow: 0
   player: {fileID: 1114600486548375860}
 --- !u!1 &1656433605
 GameObject:
